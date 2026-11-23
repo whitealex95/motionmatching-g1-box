@@ -51,7 +51,12 @@ too). UI 1's *Box task* card (the map server's `box_task` op) sets a pick, a car
 the arrows, `Shift`, `F`, `T`, `Esc`), and the box task adds `X`, `B`, `C`, `V`, `L` and the page's clicks: a click on
 a reported box picks it up, a click on the floor puts the held box down there, and with empty hands the robot walks
 there (full stick down to 1 m, done within 0.25 m, a key takes over). UI 3's 3-D view takes the same clicks, and its
-put-down marker can be dragged. The driver also serves the database page, `http://localhost:8790/` (`--db-port`, 0
+put-down marker can be dragged. `Shift` + click on the floor (since 2026-11-22, not the page's) sets the put-down
+marker also with empty hands, before the pick: the driver keeps it (`place_plan` in `mm_driver.py`) and asks for the
+put-down there once the robot has picked the box up and stood with it for `--place-plan-wait` (2 s, live), and again
+after a drop and the pick again. A click, `B` or a drag with the box held moves it. `C`, leaving POSE, a *Go* of UI
+1's box task and the box put down forget it (the deploy repo's README_BOX_SIM, *The put-down marker before the
+pick*, has the rules and the sim runs). The driver also serves the database page, `http://localhost:8790/` (`--db-port`, 0
 for none, not headless): the controller's state on the page's state chart, the clip the robot plays on its graph
 (*Play it below* plays it), each query's feature weights and the cost share of its last match, and below them the
 page's list of every motion of the databases.

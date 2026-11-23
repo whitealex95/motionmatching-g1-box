@@ -98,11 +98,15 @@ the node's own planner, and the reference is put on the robot every 0.2 s until 
 reported nearest the robot, again: the next one), a left click on a reported box (that one, in locomotion only),
 B (put it down ahead), C (cancel), V (the reference's path ahead) and L (the legend). A click on the floor is the
 page's: the held box is put down there, with empty hands the robot walks there. UI 3's 3-D view takes the same clicks
-and drags the put-down marker. A pick or a place goes before the trajectory, and a key held takes over from both, as
-on lmm-g1-box's page (Shift alone does not). As in the loco driver (2026-11-09), the trajectory keeps its waypoint
-progress while a key or a clicked point takes over, and stands the robot while there is no SLAM pose (UI 1:
-paused). The database page (db_page.py, web/, --db-port) shows the controller's state, the clip the
-robot plays and the last matches, above the page's own database page.
+and drags the put-down marker. Shift + click on the floor (not the page's, since 2026-11-22) sets the put-down marker
+also with empty hands, before the pick: the driver keeps it (place_plan) and asks for the put-down there once the robot
+has stood with the box for --place-plan-wait, and again after a drop and the pick again. A click, B or a drag with the
+box held moves it, and C, leaving POSE, a Go of UI 1's box task or the box put down forget it. Its yaw is decided when
+the put-down is asked for, as a click then decides it. A pick or a place goes before the trajectory, and a key held
+takes over from both, as on lmm-g1-box's page (Shift alone does not). As in the loco driver (2026-11-09), the
+trajectory keeps its waypoint progress while a key or a clicked point takes over, and stands the robot while there
+is no SLAM pose (UI 1: paused). The database page (db_page.py, web/, --db-port) shows the controller's state, the
+clip the robot plays and the last matches, above the page's own database page.
 
 Terminal keys (type the letter, then Enter):
   ]  start (planner mode, the robot stands)     p  planner <-> POSE
@@ -207,7 +211,7 @@ SEED_FLAGS = ('skip_stopped', 'skip_stale', 'max_seed_jump', 'keep_out', 'pre_po
 BOX_LOCK_FLAGS = ('box_lock', 'box_lock_moving', 'box_freeze', 'box_lock_need', 'box_still_s', 'box_lock_wait')
 LIVE_FLAGS = ('run_scale', 'tour_speed', 'tour_lookahead', 'tour_stand_speed', 'tour_stand_ramp', 'frame', 'place_ahead', 'place_left', *PAGE_FLAGS, 'empty_gap', 'table_min', *SEED_FLAGS,
               'objects_s', 'reach_fresh_s', 'sync_move', 'sync_turn', 'sync_search', 'sync_need',
-              'sync_agree', *BOX_LOCK_FLAGS, 'follow_s', 'obstacle_radius')
+              'sync_agree', *BOX_LOCK_FLAGS, 'place_plan_wait', 'follow_s', 'obstacle_radius')
 RESTART_FLAGS = ('loco', 'lookahead', 'box_size', 'assoc_radius', 'fresh_s', 'grip_phys_dz', 'grip_need',
                  'fix_range_bias')
 GRID_DIM = 17 * 11
@@ -595,6 +599,7 @@ class BoxRoute:
             return
         if r['go'] and r['go_seq'] != self.seq:
             self.seq, self.task, self.carried = r['go_seq'], r, False
+            self.br.forget_place_plan("UI 1's box task starts: it has its own put-down marker")
             if self.br.world_box() is not None and self.br.sim.world.holding_id is not None \
                     and self.br.reports.track != r['track_id']:
                 self.finish('failed', f"refused: the robot holds another box (track #{self.br.reports.track}): "
@@ -607,9 +612,7 @@ class BoxRoute:
             self.finish('stopped', 'stopped from UI 1: the robot stands', report=False)
 
     def picked(self):
-        b, w, c = self.br, self.br.sim.world, self.br.sim.controller
-        return (w.holding_id is not None and c.mode == 'loco' and self.br.sim.stats['uprightTime'] > 1.0
-                and b.frame_now().held is not None)
+        return self.br.picked()
 
     def regrasp(self):
         w = self.br.sim.world
@@ -741,6 +744,7 @@ class BoxDriver:
         self.pose_hist = collections.deque(maxlen=64)   # (wall s of the pose, x, y, yaw): whether the robot stands
         self.lock = BoxLock()
         self.pick_wait = None           # {'until': monotonic s, 'box', 'regrasp'}: a pick waiting for the lock
+        self.place_plan = None          # {'pos': [x, y], 'applied'}: the put-down marker set with empty hands
         self.last_seed_xy = None
         self.skips = {'stopped': 0, 'stale': 0, 'jump': 0}
         self.seed_outcome = None        # the last re-plan: 'seeded' or the rule that skipped its seed
@@ -938,6 +942,7 @@ class BoxDriver:
         pos, yaw = self.sim.relative(self.args.place_ahead, self.args.place_left)
         z, on = self.place_height(pos[0], pos[1])
         w.set_place(pos, yaw, z)
+        self.plan_follows(pos)
         self.sim.force_search = True
         self.say(f'place at ({pos[0]:.2f}, {pos[1]:.2f}) m{on}, {self.args.place_ahead:.2f} m ahead of the controller')
         return True
@@ -982,10 +987,80 @@ class BoxDriver:
         self.walking = False
         z, on = self.place_height(x, y)
         w.set_place([x, y], yaw, z)
+        self.plan_follows([x, y])
         self.sim.force_search = True
         if not quiet:
             self.say(f'place at ({x:.2f}, {y:.2f}) m{on}, {what}')
         return True
+
+    # -- the put-down marker set before the pick (not the page's: its click with empty hands walks there) -------
+    def place_marker(self, x, y, yaw=None, what='the put-down marker', quiet=False):
+        """UI 3's put-down marker (Shift + click on the floor, the marker dragged): with the box held the put-down
+        there, with empty hands the put-down for after the pick."""
+        if self.sim.world.holding_id is not None:
+            return self.place_at(x, y, yaw, what, quiet)
+        return self.plan_place(x, y, quiet)
+
+    def plan_place(self, x, y, quiet=False):
+        """The marker with empty hands. It asks for nothing yet: step_place_plan puts the box down there once the
+        robot stands with it. Its yaw is decided then, as a click on the floor then decides it. It ends UI 1's box
+        task, which has its own marker. In POSE only, as UI 3's clicks: leaving POSE forgets the marker."""
+        if self.mode != MODE_POSE:
+            if not quiet:
+                self.say('the put-down marker is set in POSE only')
+            return False
+        if self.box_route is not None and self.box_route.active():
+            self.box_route.finish('stopped', 'a put-down marker set in UI 3 took over')
+        moved = self.place_plan is not None
+        self.place_plan = {'pos': [x, y], 'applied': False}
+        if not quiet:
+            self.say(f"put-down marker {'moved to' if moved else 'set at'} ({x:.2f}, {y:.2f}) m: the box goes down "
+                     'there once it is picked up')
+        return True
+
+    def plan_follows(self, pos):
+        """A put-down asked for with the box held (the plan itself, a click, B, the marker dragged) moves the plan, so
+        a box picked up again after a drop goes to the place asked for last."""
+        if self.place_plan is not None:
+            self.place_plan = {'pos': [float(pos[0]), float(pos[1])], 'applied': True}
+
+    def forget_place_plan(self, why):
+        if self.place_plan is not None:
+            self.place_plan = None
+            self.say(f'the put-down marker set before the pick is forgotten: {why}')
+
+    def picked(self):
+        """The lift is over: the controller carries the box upright in Locomotion and the robot plays a frame that
+        holds it."""
+        w, c = self.sim.world, self.sim.controller
+        return (w.holding_id is not None and c.mode == 'loco' and self.sim.stats['uprightTime'] > 1.0
+                and self.frame_now().held is not None)
+
+    def step_place_plan(self):
+        """The marker set before the pick: the put-down is asked for once the robot has stood with the box for
+        --place-plan-wait after the lift (UI 1's box task and the headless sequence ask at the end of the lift), again
+        after a drop and the pick again, and the marker is forgotten when the box is down. release_hold takes
+        'applied' back, so a hold that ends with it still set is the controller's release."""
+        p, w = self.place_plan, self.sim.world
+        if p is None or self.mode != MODE_POSE or self.runner is None:
+            return
+        if p['applied']:
+            if w.holding_id is None:
+                self.place_plan = None
+                self.say('the box is down at the put-down marker set before the pick')
+            return
+        if (w.place_target is None and self.picked()
+                and self.sim.stats['uprightTime'] > 1.0 + self.args.place_plan_wait):
+            self.fsm_cause('the put-down marker set before the pick: the box goes down there')
+            self.place_at(p['pos'][0], p['pos'][1], None, 'the put-down marker set before the pick')
+
+    def place_plan_state(self):
+        """[x, y, yaw] of the marker for the page, or None. The yaw is the one the put-down would take now."""
+        p = self.place_plan
+        if p is None:
+            return None
+        P = self.sim.controller.pose.rootPos
+        return [round(p['pos'][0], 3), round(p['pos'][1], 3), round(math.atan2(p['pos'][1] - P[1], p['pos'][0] - P[0]), 3)]
 
     def floor_click(self, x, y):
         """The page's click on the floor (pages/index.js): with the box held, put it down there. With empty hands, clear the
@@ -1023,6 +1098,7 @@ class BoxDriver:
         self.sim.world.clear_targets()
         self.regrasp_wait = None
         self.pick_wait = None
+        self.place_plan = None
         self.sim.world.walk_to = None
         self.walking = False
         self.sim.force_search = True
@@ -1212,9 +1288,9 @@ class BoxDriver:
             at = c.get('at')
             if at is None:
                 self.place_ahead()
-            elif not self.place_at(float(at[0]), float(at[1]), None if c.get('yaw') is None else float(c['yaw']),
-                                   'the dragged marker', quiet=bool(c.get('drag'))) and not c.get('drag'):
-                self.say('UI 3: no box in the hands to put down')
+            else:
+                self.place_marker(float(at[0]), float(at[1]), None if c.get('yaw') is None else float(c['yaw']),
+                                  'the put-down marker of UI 3', quiet=bool(c.get('drag')))
         elif k == 'floor':
             at = c.get('at')
             self.floor_click(float(at[0]), float(at[1]))
@@ -1433,6 +1509,7 @@ class BoxDriver:
         self.track_page_fsm(self.frame_now())
         self.rearm_pick()
         self.step_pick_wait()
+        self.step_place_plan()
         if self.mode in (MODE_PLANNER, MODE_POSE) and now - self.last['heartbeat'] >= 1.0:
             self.link.command(planner=self.mode == MODE_PLANNER)
             self.last['heartbeat'] = now
@@ -1884,6 +1961,8 @@ class BoxDriver:
         # any place is asked for. Here the camera sees the box left on the floor some 2 s after the grasp, often after
         # the place was asked for, and the target kept made the controller put down the box it had just failed to lift.
         w.place_target = None
+        if self.place_plan is not None:
+            self.place_plan['applied'] = False      # step_place_plan asks again once the box is picked up again
         # The frames made before the drop still hold the box, and with the reference mid-lift the controller grasps
         # again on the first frame it makes (the clip's held output is high), so the played hold never ends: the
         # force stays off until the frames of the next re-plan play.
@@ -1948,6 +2027,7 @@ class BoxDriver:
         The hold is dropped and the targets cleared: POSE starts again from locomotion, not from a pick, a place or a
         regrasp that the reference went on with while the robot stood."""
         self.release_hold(f'{why}: the arms let go of the box', False)
+        self.forget_place_plan(why)
         if self.has_target() or self.sim.world.regrasp is not None:
             self.fsm_cause(f'{why}: the targets are cleared')
             self.cancel(from_task=True)
@@ -2065,6 +2145,7 @@ class BoxDriver:
             'mode': self.mode, 'holding': w.holding_id, 'pick': w.pick_id, 'regrasp': w.regrasp,
             'regrasp_wait': self.regrasp_wait,
             'place': None if w.place_target is None else [round(v, 2) for v in w.place_target['pos']],
+            'place_plan': None if self.place_plan is None else [round(v, 2) for v in self.place_plan['pos']],
             'ref_held': frame.held is not None,
             'ref_box_dz': None if frame.ghost_box is None else round(float(frame.ghost_box[2]) - rest, 3),
             'grip_ref_dz': GRIP_REF_DZ,
@@ -2133,6 +2214,7 @@ class BoxDriver:
             'anim': None if a is None else xyyaw(a['pos'], math.atan2(a['dir'][1], a['dir'][0])),
             'rise': None if r is None else xyyaw(r['pos'], r['yaw']),
             'place': None if pt is None else xyyaw(pt['pos'], pt['yaw']),
+            'place_plan': self.place_plan_state(),
             'walk_to': None if w.walk_to is None else [round(float(v), 3) for v in w.walk_to[:2]],
             'pick_box': None if pb is None else xyyaw(pb['pos'], pb['yaw']),
             'track': self.reports.track}
@@ -2780,6 +2862,9 @@ def main():
     ap.add_argument('--box-lock-wait', type=float, default=3.0,
                     help='s a pick asked for in Locomotion before the lock (X, a click, UI 1\'s Go, the pick again '
                          'after a drop) waits for it; it starts at the lock or after this. 0: at once, as before')
+    ap.add_argument('--place-plan-wait', type=float, default=2.0,
+                    help="s the robot stands with the box before the put-down is asked for at a marker set before the "
+                         "pick (UI 3's Shift + click on the floor). 0: as soon as the lift is over, as UI 1's box task")
     ap.add_argument('--grip-phys-dz', type=float, default=0.06,
                     help='m: a reported box centre this close to its resting height is on the floor (the page: 0.04)')
     ap.add_argument('--grip-need', type=int, default=2, help='new reports in a row for the grip check')

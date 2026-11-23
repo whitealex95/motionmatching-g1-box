@@ -20,6 +20,7 @@ POSE_POLL_S = 1.0 / 30          # s between the window's pose requests, for a sm
 BOX_RGBA = np.array([0.82, 0.52, 0.22, 1.0], np.float32)    # the box's brown, UI 1's too
 HELD_RGBA = np.array([0.30, 0.67, 0.97, 1.0], np.float32)     # lmm-g1-box's kinematic box blue, opaque
 PLACE_RGBA = np.array([1.0, 0.85, 0.2, 0.45], np.float32)
+PLAN_RGBA = np.array([1.0, 0.85, 0.2, 0.2], np.float32)
 WALK_RGBA = np.array([0.88, 0.19, 0.19, 0.6], np.float32)
 FOCUS_GRACE_S = 0.3             # s after the window gains focus: a click then only focuses it, it is no floor click
 CLICK_PX = 5                    # px the cursor may move between press and release for a click, not a camera drag
@@ -37,12 +38,13 @@ GHOST_RGBA = {MODE_IDLE: np.array([0.6, 0.6, 0.6, 0.6], np.float32),            
               MODE_PLANNER: np.array([0.99, 0.77, 0.10, 0.7], np.float32),
               MODE_POSE: np.array([0.30, 0.67, 0.97, 0.7], np.float32), MODE_STOPPED: np.array([0.45, 0.45, 0.45, 0.5], np.float32)}
 MODE_WORD = {MODE_IDLE: 'IDLE', MODE_PLANNER: 'PLANNER', MODE_POSE: 'POSE', MODE_STOPPED: 'STOPPED'}
-KEYS_L = ']\nP\nO\nEnter\nW A S D\nArrows\nShift\nF\nT\nEsc\n\nX\nClick\nB\nC\nV\nL\nMouse'
+KEYS_L = ']\nP\nO\nEnter\nW A S D\nArrows\nShift\nF\nT\nEsc\n\nX\nClick\nShift+Click\nB\nC\nV\nL\nMouse'
 KEYS_R = ('start control (planner mode)\ntoggle planner <-> POSE\nstop -> damping (final)\n'
           're-send mode\nmove\nface\nhold to run\nWASD frame heading/camera\n'
           'drive the UI 1 trajectory on/off\nquit\n'
           '\npick up the box reported nearest the robot (again: the next one)\n'
-          'a box: pick it up, the floor: put the box down there (empty hands: walk)\nput the held box down ahead\n'
+          'a box: pick it up, the floor: put the box down there (empty hands: walk)\n'
+          'the floor: the put-down marker, also before the pick\nput the held box down ahead\n'
           'cancel the pick or the place\ntoggle the path ahead\ntoggle the legend (what each shape is)\n'
           'drag orbits, right-drag pans, scroll zooms')
 COMMAND_RGBA = (0.89, 0.34, 0.29, 1.0)
@@ -181,11 +183,11 @@ def run_window(br, args):
             if button == glfw.MOUSE_BUTTON_LEFT:
                 if action == glfw.PRESS:
                     focusing = time.monotonic() - self.focused_t < FOCUS_GRACE_S
-                    self.click = None if focusing else glfw.get_cursor_pos(window)
+                    self.click = None if focusing else (*glfw.get_cursor_pos(window), bool(mods & glfw.MOD_SHIFT))
                 elif action == glfw.RELEASE and self.click is not None:
                     x, y = glfw.get_cursor_pos(window)
                     if math.hypot(x - self.click[0], y - self.click[1]) <= CLICK_PX:
-                        self._click_select(x, y)
+                        self._click_select(x, y, self.click[2])
                     self.click = None
             press = action == glfw.PRESS
             if button == glfw.MOUSE_BUTTON_LEFT:
@@ -240,10 +242,11 @@ def run_window(br, args):
             right = keyboard_stick(self.window, 'right', 1.0, az)
             self.auto = br.drive_sticks(now, self.op, (left, right))
 
-        def _click_select(self, x, y):
+        def _click_select(self, x, y, mark=False):
             """lmm-g1-box's click: a reported box under the cursor is picked up (the first one its ray enters, else the
             one nearest where the ray comes down to its centre's height). Elsewhere the click is on the floor: the held
-            box is put down there, with empty hands the robot walks there."""
+            box is put down there, with empty hands the robot walks there. mark (Shift held, not the page's): the
+            put-down marker goes there, also with empty hands, for after the pick."""
             w, h = glfw.get_window_size(self.window)
             selpnt = np.zeros(3)
             gid, fid, sid = (np.zeros((1, 1), np.int32) for _ in range(3))
@@ -258,7 +261,10 @@ def run_window(br, args):
                 br.select_report(o)
             elif dirn[2] < -1e-6:
                 p = orig - dirn * orig[2] / dirn[2]
-                br.floor_click(float(p[0]), float(p[1]))
+                if mark:
+                    br.place_marker(float(p[0]), float(p[1]), None, 'the Shift + clicked point')
+                else:
+                    br.floor_click(float(p[0]), float(p[1]))
 
         def _box_on_ray(self, orig, dirn):
             objs = [o for o in br.reports.objects if o.get('bbox_center_world')]
@@ -475,6 +481,11 @@ def run_window(br, args):
                 self._geom(mujoco.mjtGeom.mjGEOM_BOX, [half[0], half[1], 0.004], (t['pos'][0], t['pos'][1], 0.004),
                            PLACE_RGBA, quat_mat(qfrom_yaw(t['yaw'])))
                 self._label((t['pos'][0], t['pos'][1], 0.25), 'place target (b, a click on the floor)')
+            elif br.place_plan is not None:
+                x, y, yaw = br.place_plan_state()
+                self._geom(mujoco.mjtGeom.mjGEOM_BOX, [half[0], half[1], 0.004], (x, y, 0.004), PLAN_RGBA,
+                           quat_mat(qfrom_yaw(yaw)))
+                self._label((x, y, 0.25), 'put-down marker for after the pick (Shift + click)')
             if br.sim.world.walk_to is not None:
                 x, y = br.sim.world.walk_to[:2]
                 self._geom(mujoco.mjtGeom.mjGEOM_CYLINDER, (0.08, 0.004, 0.0), (x, y, 0.004), WALK_RGBA)
@@ -528,6 +539,8 @@ def run_window(br, args):
                      ('', "thick = the controller's box or x's next, dim = unseen for 1 s")]
             if br.sim.world.place_target is not None:
                 rows.append(('yellow patch', 'where the box is put down (b, a click on the floor)'))
+            elif br.place_plan is not None:
+                rows.append(('faint yellow patch', 'where the box goes down once it is picked up (Shift + click)'))
             if br.sim.world.walk_to is not None:
                 rows.append(('red disc', 'the clicked point the robot walks to (empty hands)'))
             rows.append(('small balls', 'reference pelvis path ahead, 0.1 s apart (V hides)') if self.show_path else
@@ -575,6 +588,8 @@ def run_window(br, args):
                 targ = 'the box left the hands: picked up again once the camera sees it'
             else:
                 targ = 'none (x picks up, b puts down)'
+            if br.place_plan is not None and w.place_target is None:
+                targ += ', then put down at ({:+.2f}, {:+.2f}) m (the marker set before the pick)'.format(*br.place_plan['pos'])
             grip = (f'{br.drops} drop{"s" if br.drops != 1 else ""}' if br.drops else 'no drop')
             if w.holding_id is not None and br.mode == MODE_POSE:
                 grip += f', {br.grip.count} of {args.grip_need} reports on the floor now'
