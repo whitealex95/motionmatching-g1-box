@@ -1,7 +1,9 @@
 """UI 1's desired trajectory, walked with T. A copy of the loco driver's RouteFollow (motionmatching-g1-loco
 sonic_g1_loco/mm_driver.py, main 9fbd029: no SLAM pose, the robot stands) and of the WaypointFollower it steers with
 (emm/config.py), kept the same so the two windows can be merged."""
+import collections
 import json
+import time
 
 import numpy as np
 
@@ -77,9 +79,11 @@ class RouteFollow:
     over, so its waypoint progress follows the robot. `lookahead` (--tour-lookahead, 0: off) follows the route's line:
     the stick aims at line_target's point on the segment that leads to the waypoint, not at the waypoint."""
 
-    def __init__(self, br, tour, speed, lookahead=0.0, tag='[box]'):
+    def __init__(self, br, tour, speed, lookahead=0.0, stand_speed=0.0, stand_ramp=1.0, tag='[box]'):
         self.br, self.speed, self.lookahead, self.tag = br, speed, lookahead, tag
-        self.target = None                # the map xy the stick aims at, None while nothing steers
+        self.stand_speed, self.stand_ramp = stand_speed, stand_ramp
+        self.trail = collections.deque()  # (t, xy) of the last 1 s while the trajectory steers
+        self._idle()                      # target: the map xy the stick aims at, None while nothing steers
         self.follower = None
         self.version = -1
         self.drive = False
@@ -116,6 +120,36 @@ class RouteFollow:
             self.br.say('trajectory paused: no SLAM pose, the robot stands (the keys still drive it)' if on
                         else 'trajectory resumed: the SLAM pose is back')
 
+    def command_speed(self, p, passed):
+        """m/s the stick asks for: the trajectory's own, and with --tour-stand-speed above it a ramp for a robot that
+        stands where the command asks it to walk. Once the robot has stood for 1 s (under 0.1 m in the last 1 s) the
+        speed rises in a line to --tour-stand-speed over --tour-stand-ramp s, so the query's future points lie farther
+        out, and stays there. It is the trajectory's own again at once when the pelvis walks at 80 % of the
+        trajectory's speed or more (over the last 0.5 s) or a waypoint is passed. The first 2 s after the trajectory
+        starts to steer are not judged: the robot starts from standing."""
+        now, base = time.monotonic(), self.walk_speed
+        if self.t_steer is None:
+            self.t_steer = now
+            self.trail.clear()
+        tr = self.trail
+        if not tr or now - tr[-1][0] >= 0.05:
+            tr.append((now, p.copy()))
+        while now - tr[0][0] > 1.0:
+            tr.popleft()
+        half = next((q for q in tr if now - q[0] <= 0.5), tr[-1])
+        walks = now - half[0] > 0.25 and np.linalg.norm(p - half[1]) / (now - half[0]) >= 0.8 * base
+        if self.stand_speed <= base or passed or walks:
+            self.t_ramp = None
+        elif (self.t_ramp is None and now - self.t_steer >= 2.0 and now - tr[0][0] >= 0.9
+              and np.linalg.norm(p - tr[0][1]) < 0.1):
+            self.t_ramp = now
+        up = 0.0 if self.t_ramp is None else min(1.0, (now - self.t_ramp) / max(self.stand_ramp, 1e-3))
+        self.speed_now = base + up * max(self.stand_speed - base, 0.0)
+        return self.speed_now
+
+    def _idle(self):
+        self.target, self.t_steer, self.t_ramp, self.speed_now = None, None, None, None
+
     def poll(self, now):
         if now - self.t_poll < 0.5:
             return
@@ -147,12 +181,13 @@ class RouteFollow:
         """(left, right) for the controller, or None: nothing to follow, Drive off, the end of a one-way route, or
         pos_xy None (no SLAM pose: paused)."""
         f = self.follower
-        self.target = None
         if f is None or not self.drive:
             self.paused = False
+            self._idle()
             return None
         if pos_xy is None:
             self._pause(True)
+            self._idle()
             return None
         self._pause(False)
         p = np.asarray(pos_xy, float)[:2]
@@ -165,7 +200,7 @@ class RouteFollow:
                 else:
                     f.idx += 1
         before = f.idx
-        sl, sr = f.stick(p, self.walk_speed / max_speed)
+        sl, sr = f.stick(p, 1.0)
         if f.idx < before:
             self.laps += 1
             print(f'{self.tag} lap {self.laps} done', flush=True)
@@ -174,14 +209,17 @@ class RouteFollow:
             print(f'{self.tag} route done: standing', flush=True)
             self.set_drive(False)
         if sr is None:
+            self._idle()
             return None
+        mag = self.command_speed(p, f.idx != i) / max_speed
+        sl = mag * sl
         self.target = f.wp[f.idx]
         on_line = line_target(f.wp, f.idx, f.loop, p, self.lookahead)
         if on_line is not None and np.linalg.norm(on_line - p) > 1e-6:
             self.target = on_line
             d = (on_line - p) / np.linalg.norm(on_line - p)
             sr = np.array([d[0], d[1], 0.0])
-            sl = self.walk_speed / max_speed * sr
+            sl = mag * sr
         return sl, sr
 
     @property
@@ -198,6 +236,8 @@ class RouteFollow:
         return {'idx': self.idx, 'version': self.version, 'laps': self.laps,
                 'driving': self.drive and self.follower is not None, 'done': self.done, 'paused': self.paused,
                 'speed': self.walk_speed, 'speed_from': 'trajectory' if self.route_speed else 'driver',
+                'speed_now': None if self.speed_now is None else round(self.speed_now, 3), 'ramp': self.t_ramp is not None,
+                'stand_speed': self.stand_speed, 'stand_ramp': self.stand_ramp,
                 'lookahead': self.lookahead, 'target': None if self.target is None else [round(float(v), 3) for v in self.target],
                 'default_speed': self.speed, 'walk_speed': round(self.br.max_speed, 3), 'run_speed': round(self.br.max_speed * self.br.args.run_scale, 3)}
 

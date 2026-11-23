@@ -205,7 +205,7 @@ PAGE_FLAGS = ('hold', 'yaw_gain', 'foot_lock', 'foot_land', 'retry_lift', 'shoul
 SEED_FLAGS = ('skip_stopped', 'skip_stale', 'max_seed_jump', 'keep_out', 'pre_pose_full', 'track_delay', 'strip_seed_turns')
 # When a report of the box may move the controller's box (UI 3's Box tab, BoxDriver.box_gate).
 BOX_LOCK_FLAGS = ('box_lock', 'box_lock_moving', 'box_freeze', 'box_lock_need', 'box_still_s', 'box_lock_wait')
-LIVE_FLAGS = ('run_scale', 'tour_speed', 'tour_lookahead', 'frame', 'place_ahead', 'place_left', *PAGE_FLAGS, 'empty_gap', 'table_min', *SEED_FLAGS,
+LIVE_FLAGS = ('run_scale', 'tour_speed', 'tour_lookahead', 'tour_stand_speed', 'tour_stand_ramp', 'frame', 'place_ahead', 'place_left', *PAGE_FLAGS, 'empty_gap', 'table_min', *SEED_FLAGS,
               'objects_s', 'reach_fresh_s', 'sync_move', 'sync_turn', 'sync_search', 'sync_need',
               'sync_agree', *BOX_LOCK_FLAGS, 'follow_s', 'obstacle_radius')
 RESTART_FLAGS = ('loco', 'lookahead', 'box_size', 'assoc_radius', 'fresh_s', 'grip_phys_dz', 'grip_need',
@@ -755,7 +755,7 @@ class BoxDriver:
         self.last_planner_cmd = None
         self.walking = False
         self.walk_dir = None
-        self.route_follow = RouteFollow(self, args.tour, args.tour_speed, args.tour_lookahead)
+        self.route_follow = RouteFollow(self, args.tour, args.tour_speed, args.tour_lookahead, args.tour_stand_speed, args.tour_stand_ramp)
         self.lost = False
         self.drops = 0
         self.syncs = 0
@@ -1083,6 +1083,8 @@ class BoxDriver:
             return self.say(f'UI 3: {e}')
         if name == 'tour_lookahead' and v < 0:
             return self.say(f'UI 3: {fl.flag(name)} {v:g} refused: 0 (aim at the waypoint) or more')
+        if (name == 'tour_stand_speed' and v < 0) or (name == 'tour_stand_ramp' and v <= 0):
+            return self.say(f'UI 3: {fl.flag(name)} {v:g} refused: ' + ('0 (no ramp) or more' if name == 'tour_stand_speed' else 'above 0 s'))
         if name in WEIGHT_FLAGS:
             v = fill_weights(self.sim.cfg, WEIGHT_FLAGS[name], v)
             bad = weights_error(self.sim.cfg, WEIGHT_FLAGS[name], v)
@@ -1096,6 +1098,10 @@ class BoxDriver:
             self.route_follow.speed = v
         elif name == 'tour_lookahead':
             self.route_follow.lookahead = v
+        elif name == 'tour_stand_speed':
+            self.route_follow.stand_speed = v
+        elif name == 'tour_stand_ramp':
+            self.route_follow.stand_ramp = v
         elif name == 'keep_out' and self.runner is not None:
             self.runner.keep_out = v == 'on'
         elif name in PAGE_FLAGS:
@@ -2706,6 +2712,8 @@ def main():
                     help="follow the trajectory's line: aim at the point this many m ahead of the robot on the segment "
                          'that leads to the next waypoint, so a robot beside the line walks back onto it (0: aim at '
                          'the waypoint itself from wherever the robot is, the rule before 2026-11-22)')
+    ap.add_argument('--tour-stand-speed', type=float, default=0.0, metavar='M/S', help="m/s: once the robot has stood on the trajectory for 1 s, the commanded speed rises from the trajectory's own to this, and is the trajectory's own again at once when the robot walks near that speed or passes a waypoint (0, or not above the trajectory's speed: no ramp, the default)")
+    ap.add_argument('--tour-stand-ramp', type=float, default=1.0, metavar='S', help='s over which the commanded speed rises to --tour-stand-speed, in a line (1: full 2 s after the robot stopped)')
     ap.add_argument('--obstacle-radius', type=float, default=8.0,
                     help='m: the window draws the real map within this distance of the robot')
     ap.add_argument('--follow-s', type=float, default=0.3,
