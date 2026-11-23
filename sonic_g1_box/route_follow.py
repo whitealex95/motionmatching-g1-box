@@ -52,6 +52,21 @@ class WaypointFollower:
         return mag * v, v
 
 
+def line_target(wp, idx, loop, pos_xy, ahead):
+    """The point to aim at to follow the line to waypoint idx, not only to reach the waypoint: on the segment that
+    leads to it, `ahead` m past the foot of the perpendicular from pos_xy, and at most the waypoint itself. None when
+    there is no such line: ahead 0, or the first waypoint of a one-way route. wp (n, 2)."""
+    if ahead <= 0 or len(wp) < 2 or (idx == 0 and not loop):
+        return None
+    a, b = wp[idx - 1], wp[idx]
+    length = float(np.linalg.norm(b - a))
+    if length < 1e-6:
+        return None
+    u = (b - a) / length
+    s = float(np.clip((np.asarray(pos_xy, float)[:2] - a) @ u + ahead, 0.0, length))
+    return a + s * u
+
+
 class RouteFollow:
     """The map server's copy of the route (UI 1 shows it, edits there take effect while walking). `tour` seeds the
     server with a named route, points or a .json and switches its Drive flag on. Without a map server the points are
@@ -59,10 +74,12 @@ class RouteFollow:
     as passed once the robot is past its plane (the line through it across the segment that leads to it), and at the
     last one the robot stands and Drive goes off (the disc alone made the robot circle a 0.3 m goal). Without a SLAM
     pose the robot stands until it is back (paused); the driver's drive_sticks runs the follower also while keys take
-    over, so its waypoint progress follows the robot."""
+    over, so its waypoint progress follows the robot. `lookahead` (--tour-lookahead, 0: off) follows the route's line:
+    the stick aims at line_target's point on the segment that leads to the waypoint, not at the waypoint."""
 
-    def __init__(self, br, tour, speed, tag='[box]'):
-        self.br, self.speed, self.tag = br, speed, tag
+    def __init__(self, br, tour, speed, lookahead=0.0, tag='[box]'):
+        self.br, self.speed, self.lookahead, self.tag = br, speed, lookahead, tag
+        self.target = None                # the map xy the stick aims at, None while nothing steers
         self.follower = None
         self.version = -1
         self.drive = False
@@ -130,6 +147,7 @@ class RouteFollow:
         """(left, right) for the controller, or None: nothing to follow, Drive off, the end of a one-way route, or
         pos_xy None (no SLAM pose: paused)."""
         f = self.follower
+        self.target = None
         if f is None or not self.drive:
             self.paused = False
             return None
@@ -155,7 +173,16 @@ class RouteFollow:
             self.done = True
             print(f'{self.tag} route done: standing', flush=True)
             self.set_drive(False)
-        return None if sr is None else (sl, sr)
+        if sr is None:
+            return None
+        self.target = f.wp[f.idx]
+        on_line = line_target(f.wp, f.idx, f.loop, p, self.lookahead)
+        if on_line is not None and np.linalg.norm(on_line - p) > 1e-6:
+            self.target = on_line
+            d = (on_line - p) / np.linalg.norm(on_line - p)
+            sr = np.array([d[0], d[1], 0.0])
+            sl = self.walk_speed / max_speed * sr
+        return sl, sr
 
     @property
     def walk_speed(self):
@@ -171,6 +198,7 @@ class RouteFollow:
         return {'idx': self.idx, 'version': self.version, 'laps': self.laps,
                 'driving': self.drive and self.follower is not None, 'done': self.done, 'paused': self.paused,
                 'speed': self.walk_speed, 'speed_from': 'trajectory' if self.route_speed else 'driver',
+                'lookahead': self.lookahead, 'target': None if self.target is None else [round(float(v), 3) for v in self.target],
                 'default_speed': self.speed, 'walk_speed': round(self.br.max_speed, 3), 'run_speed': round(self.br.max_speed * self.br.args.run_scale, 3)}
 
     def text(self, auto):

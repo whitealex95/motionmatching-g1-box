@@ -205,7 +205,7 @@ PAGE_FLAGS = ('hold', 'yaw_gain', 'foot_lock', 'foot_land', 'retry_lift', 'shoul
 SEED_FLAGS = ('skip_stopped', 'skip_stale', 'max_seed_jump', 'keep_out', 'pre_pose_full', 'track_delay', 'strip_seed_turns')
 # When a report of the box may move the controller's box (UI 3's Box tab, BoxDriver.box_gate).
 BOX_LOCK_FLAGS = ('box_lock', 'box_lock_moving', 'box_freeze', 'box_lock_need', 'box_still_s', 'box_lock_wait')
-LIVE_FLAGS = ('run_scale', 'tour_speed', 'frame', 'place_ahead', 'place_left', *PAGE_FLAGS, 'empty_gap', 'table_min', *SEED_FLAGS,
+LIVE_FLAGS = ('run_scale', 'tour_speed', 'tour_lookahead', 'frame', 'place_ahead', 'place_left', *PAGE_FLAGS, 'empty_gap', 'table_min', *SEED_FLAGS,
               'objects_s', 'reach_fresh_s', 'sync_move', 'sync_turn', 'sync_search', 'sync_need',
               'sync_agree', *BOX_LOCK_FLAGS, 'follow_s', 'obstacle_radius')
 RESTART_FLAGS = ('loco', 'lookahead', 'box_size', 'assoc_radius', 'fresh_s', 'grip_phys_dz', 'grip_need',
@@ -755,7 +755,7 @@ class BoxDriver:
         self.last_planner_cmd = None
         self.walking = False
         self.walk_dir = None
-        self.route_follow = RouteFollow(self, args.tour, args.tour_speed)
+        self.route_follow = RouteFollow(self, args.tour, args.tour_speed, args.tour_lookahead)
         self.lost = False
         self.drops = 0
         self.syncs = 0
@@ -1081,6 +1081,8 @@ class BoxDriver:
             v = fl.value(name, value)
         except ValueError as e:
             return self.say(f'UI 3: {e}')
+        if name == 'tour_lookahead' and v < 0:
+            return self.say(f'UI 3: {fl.flag(name)} {v:g} refused: 0 (aim at the waypoint) or more')
         if name in WEIGHT_FLAGS:
             v = fill_weights(self.sim.cfg, WEIGHT_FLAGS[name], v)
             bad = weights_error(self.sim.cfg, WEIGHT_FLAGS[name], v)
@@ -1092,6 +1094,8 @@ class BoxDriver:
             self.lock_flag(name, v, old)
         if name == 'tour_speed':
             self.route_follow.speed = v
+        elif name == 'tour_lookahead':
+            self.route_follow.lookahead = v
         elif name == 'keep_out' and self.runner is not None:
             self.runner.keep_out = v == 'on'
         elif name in PAGE_FLAGS:
@@ -2698,6 +2702,10 @@ def main():
                     help=f"the desired trajectory to seed the map server with and walk (T): {' | '.join(ROUTE_NAMES)}, "
                          "'x,y;x,y;...' (map frame), a .json from UI 1, or 'server' (what UI 1 holds)")
     ap.add_argument('--tour-speed', type=float, default=0.8, help='m/s on the desired trajectory')
+    ap.add_argument('--tour-lookahead', type=float, default=0.0, metavar='M',
+                    help="follow the trajectory's line: aim at the point this many m ahead of the robot on the segment "
+                         'that leads to the next waypoint, so a robot beside the line walks back onto it (0: aim at '
+                         'the waypoint itself from wherever the robot is, the rule before 2026-11-22)')
     ap.add_argument('--obstacle-radius', type=float, default=8.0,
                     help='m: the window draws the real map within this distance of the robot')
     ap.add_argument('--follow-s', type=float, default=0.3,

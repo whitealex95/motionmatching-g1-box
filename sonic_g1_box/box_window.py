@@ -397,8 +397,9 @@ def run_window(br, args):
             if on and br.slam is not None and f.idx < len(pts):
                 gm = self._geom(G.mjGEOM_ARROW, np.zeros(3), np.zeros(3), rgba)
                 if gm is not None:
+                    aim = pts[f.idx] if rf.target is None else (*rf.target, 0.03)   # --tour-lookahead: the point on the line
                     mujoco.mjv_connector(gm, G.mjGEOM_ARROW, 0.02, np.array([*br.slam['root_xy'][:2], 0.06]),
-                                         np.asarray(pts[f.idx], float) + (0, 0, 0.03))
+                                         np.asarray(aim, float) + (0, 0, 0.03))
 
         def _pose_robot(self):
             """The measured robot at its SLAM pelvis pose, never at the reference's (that one runs ahead of the robot).
