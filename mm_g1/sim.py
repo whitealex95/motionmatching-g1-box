@@ -2,20 +2,37 @@
 with the grasp and the release."""
 import copy
 import math
+import os
 
 from .controller import Controller
-from .database import MMBackend, read_json, ROBOT_JSON
+from .database import DEFAULT_VARIANT, EMM_LOCO_DIR, MMBackend, read_json, ROBOT_JSON, variant_dirs
 from .ik import FootLock
+from .lmm import LMMBackend, load_lmm
 from .mathq import hypot, lerp, qfrom_yaw, qmul_vec, qslerp_shortest_approx, qyaw, wrap_angle
+from .pickmotion import palm_rule, palm_up_at
 
-INITIAL_TABLES = [{'label': 'T1', 'pos': [-4.6, -5.0], 'yaw': math.pi + 0.3, 'size': [0.6, 0.9, 0.5]}]
+# Learned Motion Matching (the page's LMM_BACKENDS): the folder of a variant's networks. lmm: a Projector, a Stepper and
+# a Decompressor for the Box controller and a set for Locomotion, the one of the EMM takes. lmm-one: one set for both.
+LMM_BACKENDS = {'lmm': 'nets', 'lmm-one': 'nets_one'}
+BACKENDS = ('mm', *LMM_BACKENDS)
+
+INITIAL_TABLES = [{'label': 'T1', 'pos': [-4.6, -5.0], 'yaw': math.pi + 0.3, 'size': [0.6, 0.9, 0.4]}]
 INITIAL_BOXES = [{'label': 'A', 'pos': [2.0, 0.4], 'yaw': 0.3}, {'label': 'B', 'pos': [-1.8, 2.2], 'yaw': -0.6},
                  {'label': 'C', 'table': 'T1', 'edge': 2}]
 # A table: [depth along its x axis, width along its y axis, height] (m), and how far inside its edge a box put there
 # stands. The robot takes a box on a table from a side whose stance, STANCE_OUT from the box, is STANCE_CLEAR off it.
-TABLE = {'size': [0.6, 0.9, 0.5], 'inset': 0.02, 'top': 0.03}
+TABLE = {'size': [0.6, 0.9, 0.4], 'inset': 0.02, 'top': 0.03}
 STANCE_OUT = 0.45
 STANCE_CLEAR = 0.15
+
+
+def on_floor(boxes, tables):
+    """A scene without its tables: a box of a table stands on the floor where the table is."""
+    out = []
+    for b in boxes:
+        t = next((x for x in tables if x['label'] == b['table']), None) if b.get('table') else None
+        out.append({'label': b['label'], 'pos': t['pos'], 'yaw': t.get('yaw') or 0} if t else b)
+    return out
 
 
 def smoothstep(x):
@@ -264,16 +281,22 @@ def scenario_steps():
         ('The marker moves to the other side of box A while box B is being lowered',
          lambda ctx: (ctx['phase'] == 'place-pre' and ctx['hipz'] < 0.71) or not ctx['holding'],
          lambda w: w['movePlaceBy'](0.0, -2.0)),
-        ('Pick up box C from the table', lambda ctx: not ctx['holding'] and ctx['uprightTime'] > 1.0, lambda w: w['setPick']('C')),
+        (('Pick up box C from the table', 'Pick up box C from the floor'),
+         lambda ctx: not ctx['holding'] and ctx['uprightTime'] > 1.0, lambda w: w['setPick']('C')),
         ('Put box C down on the floor', lambda ctx: ctx['holding'] and ctx['uprightTime'] > 1.0,
          lambda w: w['setPlaceAhead'](0.0, 1.8, 1.2)),
         ('End', lambda ctx: not ctx['holding'] and ctx['uprightTime'] > 1.5, lambda w: w['finish']()),
     ]
 
 
+def step_title(title, tables=True):
+    """The title of a step in a scene with or without its tables (Sim.tables)."""
+    return title if isinstance(title, str) else title[0 if tables else 1]
+
+
 class Sim:
     STATE = ('world', 'scenario', 'sim_time', 'stats', 'force_search', 'grip', 'parked', 'held_pose', 'render_joints',
-             'supports')
+             'supports', 'palms')
 
     def __init__(self, controller, foot_lock, cfg, box_size=None):
         self.controller = controller
@@ -299,6 +322,13 @@ class Sim:
         self.pick_motion = None
         self.pick_motion_gate = None
         self.supports = {'pick': 0.0, 'place': 0.0}
+        # Palms by the height (mm_g1.pickmotion): the rule of the data variant, and how far up their side faces (m)
+        # both palms hold the box in the pick up and in the put down. The put down keeps what its box was picked up
+        # with.
+        self.palm_rule = palm_rule(cfg)
+        self.palms = {'pick': 0, 'place': 0}
+        # False: the scenes start without their tables, so a box of a table stands on the floor.
+        self.tables = True
 
     @property
     def box_size(self):
@@ -309,13 +339,27 @@ class Sim:
         self.world.box_size = list(v)
 
     @classmethod
-    def build(cls, loco='emmboth', **opts):
-        """The sbplace variant on the given Locomotion database, as the live page starts it."""
-        backend = MMBackend(loco=loco)
+    def build(cls, loco='emmboth', variant=DEFAULT_VARIANT, backend='mm', exact=True, **opts):
+        """A data variant on the given Locomotion database, as the live page starts it. backend 'lmm' or 'lmm-one': the
+        networks of Learned Motion Matching play in place of the exact search, on the Locomotion of the EMM takes they
+        were trained with (the page's useLMM). The exact backend stays, as mm, for what shows the databases. exact
+        False: the networks as one matrix product a layer (LMMBackend)."""
+        if backend not in BACKENDS:
+            raise ValueError(f'backend {backend}: one of {", ".join(BACKENDS)}')
+        if backend != 'mm':
+            loco = 'emmboth'
+        mm = MMBackend(variant=variant, loco=loco)
         robot = read_json(ROBOT_JSON)
-        controller = Controller(backend.cfg, backend, robot['bodies'], **opts)
+        controller = Controller(mm.cfg, mm, robot['bodies'], **opts)
         controller.set_loco(loco)
-        return cls(controller, FootLock(robot['bodies']), backend.cfg)
+        sim = cls(controller, FootLock(robot['bodies']), mm.cfg)
+        sim.mm = mm
+        sim.variant, sim.backend_name = variant, backend
+        if backend != 'mm':
+            folder = os.path.join(variant_dirs(variant)['data'], LMM_BACKENDS[backend])
+            nets = load_lmm(folder) if backend == 'lmm-one' else load_lmm(folder, os.path.join(EMM_LOCO_DIR, 'nets'))
+            controller.set_backend(LMMBackend(mm.cfg, nets, exact=exact), True)
+        return sim
 
     def save(self):
         state = {k: copy.deepcopy(getattr(self, k)) for k in self.STATE}
@@ -353,27 +397,36 @@ class Sim:
             self.supports['pick'] = pb.get('z') or 0.0
         if w.place_target:
             self.supports['place'] = w.place_target.get('z') or 0.0
+        self.palms['pick'] = palm_up_at(self.palm_rule, pm.height_of(self.supports['pick'], 'pick') if pm else self.supports['pick'])
+        b = c.backend
+        if b.kind == 'lmm':
+            plays = b.active == 'box'
+            before = b.cond_of('box', b.features) if plays else None
+            b.scene = {'supports': dict(self.supports), 'palms': dict(self.palms), 'bend': c.bend_of()}
+            if plays and b.cond_of('box', b.features) != before:
+                c.transition(b.match_pose({'name': 'box', 'features': b.features, 'latent': b.latent},
+                                          c.curr.rootPos, c.curr.rootRot, c.dt))
+            return
         if pm is None:
             return
         bend, gate = c.bend_of(), self.pick_motion_gate
         if gate is None:
-            changed = pm.sync(self.supports, self.box_size, bend)
+            changed = pm.sync(self.supports, self.box_size, bend, self.palms)
         elif not gate.lock.acquire(blocking=False):
             return
         else:
             # The box driver solves off the control loop: an edit not solved yet leaves the one that plays.
             try:
-                pm.note(self.supports, self.box_size)
+                pm.note(self.supports, self.box_size, self.palms)
                 changed = []
                 for k in ('pick', 'place'):
                     as_ = bend or k
-                    support = self.supports.get(as_) or 0
-                    if gate.ready(k, support, self.box_size, as_) and pm.use(k, support, self.box_size, as_):
+                    support, up = self.supports.get(as_) or 0, self.palms.get(as_) or 0
+                    if gate.ready(k, support, self.box_size, as_, up) and pm.use(k, support, self.box_size, as_, up):
                         changed.append(k)
             finally:
                 gate.lock.release()
         c.boxEdit = pm.offsets()
-        b = c.backend
         if not changed or not b.active or b.active == 'loco':
             return
         clip = pm.clip_of(int(b.db[b.active].idx[b.frame]))
@@ -389,8 +442,12 @@ class Sim:
         self.render_joints = None
 
     def start_scripted(self):
-        self.world.reset(INITIAL_BOXES, INITIAL_TABLES)
+        if self.tables:
+            self.world.reset(INITIAL_BOXES, INITIAL_TABLES)
+        else:
+            self.world.reset(on_floor(INITIAL_BOXES, INITIAL_TABLES))
         self.supports = {'pick': 0.0, 'place': 0.0}
+        self.palms = {'pick': 0, 'place': 0}
         self.reset_robot()
         self.scenario = {'index': 0, 'stepTime': 0.0, 'drive': None, 'driveDone': False, 'done': False, 'failed': None}
         self.sim_time = 0.0
@@ -476,7 +533,7 @@ class Sim:
             sc['index'] += 1
             sc['stepTime'] = 0.0
             if self.on_step and not self.speculative:
-                self.on_step(title, sc['index'])
+                self.on_step(step_title(title, self.tables), sc['index'])
 
     def floor_pose(self, box):
         return {'pos': [box['pos'][0], box['pos'][1], (box.get('z') or 0.0) + self.box_size[2] / 2], 'rot': qfrom_yaw(box['yaw'])}
@@ -506,6 +563,7 @@ class Sim:
             box['yaw'] = wrap_angle(box['yaw'] + turn * round_js(wrap_angle(math.atan2(x[1], x[0]) - box['yaw']) / turn))
             w.holding_id = box['id']
             w.pick_id = None
+            self.palms['place'] = self.palms['pick']
             if w.regrasp == box['id']:
                 w.regrasp = None
             self.grip = {'id': box['id'], 'from': self.floor_pose(box), 't': 0.0, 'landing': False}

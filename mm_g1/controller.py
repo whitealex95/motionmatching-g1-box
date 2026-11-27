@@ -149,7 +149,8 @@ def zero_offsets():
 def variant_defaults(cfg):
     return {'warp': cfg.get('warp', DEFAULTS['warp']), 'leaveMoved': cfg.get('leave_moved_m', DEFAULTS['leaveMoved']),
             'rise': cfg.get('rise', DEFAULTS['rise']),
-            'placeEngageRadius': cfg.get('place_engage_radius', DEFAULTS['forceEngageRadius'])}
+            'placeEngageRadius': cfg.get('place_engage_radius', DEFAULTS['forceEngageRadius']),
+            'boxAhead': cfg.get('box_ahead_m', DEFAULTS['boxAhead'])}
 
 
 class Controller:
@@ -180,6 +181,15 @@ class Controller:
         self.goalBoxId = None
         self.lastMatch = {}
         self.reset([0.0, 0.0, 0.0], 0.0, False)
+
+    def set_backend(self, backend, reset=False):
+        keep = {'pos': list(self.pose.rootPos), 'rot': list(self.pose.rootRot), 'holding': self.holding}
+        self.backend = backend
+        self.stances = backend.scenebot_stances()
+        if reset:
+            self.reset([0.0, 0.0, 0.0], 0.0, False)
+        else:
+            self.reset(keep['pos'], qyaw(keep['rot']), keep['holding'])
 
     def set_weights(self, kind, weights):
         """The search weighs each feature group's squared error by (w / w0)^2, w0 the database's normalization weight."""
@@ -269,6 +279,9 @@ class Controller:
         self.events = {'grasp': False, 'release': False}
         self.trajectory = {'pos': [list(pos) for _ in range(4)], 'rot': [list(rot) for _ in range(4)], 'vel': [0.0, 0.0, 0.0]}
         b = self.backend
+        # The playing features are those of before the reset, so the projection is taken whatever its cost.
+        if b.kind == 'lmm':
+            b.active = None
         m = self.match('loco', self.standing_query(holding))
         b.commit(m)
         p = b.match_pose(m, list(pos), list(rot), self.dt)
@@ -709,15 +722,24 @@ class Controller:
 
     def past_last_step(self):
         b = self.backend
-        return b.active == 'loco' or b.from_last_step(b.active)[b.frame] == 1
+        if b.active == 'loco':
+            return True
+        return bool(b.flags['step']) if b.kind == 'lmm' else b.from_last_step(b.active)[b.frame] == 1
 
     def after_last_step(self):
         b = self.backend
-        return self.mode == 'box' and b.planted(b.active, b.frame)
+        return self.mode == 'box' and bool(b.flags['planted'] if b.kind == 'lmm' else b.planted(b.active, b.frame))
+
+    def after_event(self):
+        """The playing frame of the box controller is at or past the grasp or the release of its clip."""
+        b = self.backend
+        if b.active == 'loco':
+            return False
+        return bool(b.flags['after']) if b.kind == 'lmm' else b.after_event(b.active)[b.frame] == 1
 
     def clip_speed(self, name, frame=None):
         b = self.backend
-        if name == 'loco':
+        if b.kind == 'lmm' or name == 'loco':
             return 1.0
         frame = b.frame if frame is None else frame
         return 1.0 if self.p['pickPlaceSlow'] == 'step' and not b.planted(name, frame) else self.p['pickPlaceSpeed']
@@ -730,8 +752,7 @@ class Controller:
 
     def rising(self):
         b = self.backend
-        return (self.p['rise'] == 'finish' and self.mode == 'box' and b.active != 'loco'
-                and b.after_event(b.active)[b.frame] == 1)
+        return self.p['rise'] == 'finish' and self.mode == 'box' and b.active != 'loco' and self.after_event()
 
     def box_phase(self):
         if self.mode != 'box':
@@ -744,7 +765,8 @@ class Controller:
         """box_phase with the part before the event split in two: 'pick-step' and 'place-step' are the steps to the
         target, and 'pick-pre' and 'place-pre' start where the clip goes down for the event (MMBackend.from_bend)."""
         ph, b = self.box_phase(), self.backend
-        if ph not in ('pick-pre', 'place-pre') or b.active == 'loco' or b.from_bend(b.active)[b.frame] == 1:
+        if (ph not in ('pick-pre', 'place-pre') or b.active == 'loco'
+                or (b.flags['bend'] if b.kind == 'lmm' else b.from_bend(b.active)[b.frame] == 1)):
             return ph
         return 'pick-step' if ph == 'pick-pre' else 'place-step'
 
@@ -755,7 +777,8 @@ class Controller:
         """A walk that ends in a SceneBot clip plays on in that clip, at the frame the two share (MMBackend.hand_off).
         The two have the same poses there, so the transition blends nothing unless the pick motion is edited."""
         b, ph = self.backend, self.box_phase()
-        if ph not in ('pick-pre', 'place-pre') or self.walk_on_from() == 'off' or b.active == 'loco':
+        # The Stepper was trained to go from the walk into the SceneBot clip.
+        if ph not in ('pick-pre', 'place-pre') or self.walk_on_from() == 'off' or b.active == 'loco' or b.kind == 'lmm':
             return
         frame = int(b.hand_off(b.active)[b.frame])
         if frame < 0:
@@ -773,6 +796,9 @@ class Controller:
         b, ph = self.backend, self.box_phase()
         if ph not in ('pick-pre', 'place-pre') or self.bend_out_by() != 'cancel' or b.active == 'loco':
             return None
+        # Learned Motion Matching has no such frame: rise_from projects the query of the rise.
+        if b.kind == 'lmm':
+            return {'name': b.active, 'project': True} if b.flags['bend'] else None
         frame = int(b.rise_of(b.active)[b.frame])
         return None if frame < 0 else {'name': b.rise_db(b.active), 'frame': frame}
 
@@ -780,6 +806,10 @@ class Controller:
         """A SceneBot pick or place that goes down plays with no jump of the search, and so does a walk that plays on
         in one."""
         b = self.backend
+        if b.kind == 'lmm':
+            ph = self.box_phase()
+            return bool(ph in ('pick-pre', 'place-pre') and self.p['boxEntry'] == 'walk' and b.active != 'loco'
+                        and b.flags['nojump'] and not b.end_of_anim())
         return (self.rise_frame() is not None and not b.end_of_anim()
                 and (b.scenebot_pre(b.active)[b.frame] == 1 or self.walk_on_from() != 'off'))
 
@@ -791,7 +821,11 @@ class Controller:
         self.why = why
         self.risesFrom = self.boxTag
         self.boxTag = 'place' if self.boxTag == 'pick' else 'pick'
-        self.transition(b.match_pose(at, self.curr.rootPos, self.curr.rootRot, self.dt, self.clip_speed(at['name'], at['frame'])))
+        if at.get('project'):
+            c = self.commit or self.target
+            qn = b.normalize(at['name'], self.box_query(c['pos'], c['dir'], self.boxTag))
+            at = dict(b.rise_to(b.match(at['name'], qn, -math.inf), self.hip_height(), self.dt), kind=self.boxTag)
+        self.transition(b.match_pose(at, self.curr.rootPos, self.curr.rootRot, self.dt, self.clip_speed(at['name'], at.get('frame'))))
         b.commit(at)
         self.forceSearch = self.leaveBox = self.missed = False
         self.searchTimer = self.p['searchTime'] / self.clip_speed(b.active)
@@ -910,7 +944,7 @@ class Controller:
             bent = not self.is_upright()
             cause = ('check' if self.calledOff else 'cleared' if activity != want else 'stick' if user
                      else 'other' if pick_box and phase == 'pick-pre' and c['boxId'] != pick_box['id']
-                     else 'missed' if at and b.after_event(b.active)[b.frame] == 1
+                     else 'missed' if at and self.after_event()
                      else 'moved' if bent and moved() > p['movedTolerance']
                      else 'turned' if bent and turn() > p['movedAngle']
                      else 'far' if at and self.leaveBox else None)
@@ -1014,6 +1048,9 @@ class Controller:
         pre = lambda x: x.endswith('-pre') or x.endswith('-step')
         if pre(fs) and pre(ts) and fk == tk:
             b = self.backend
+            if b.kind == 'lmm':
+                return ({'by': 'bend', 'sceneBot': b.nets['box']['cfg'].get('hand_off')} if ts.endswith('-pre')
+                        else {'by': 'jump-back'})
             w = b.walk_ranges(b.active) if b.active != 'loco' else []
             return ({'by': 'bend', 'sceneBot': any(x['a'] <= b.frame < x['b'] for x in w)} if ts.endswith('-pre')
                     else {'by': 'jump-back'})
@@ -1092,7 +1129,7 @@ class Controller:
 
     def set_loco(self, name):
         b = self.backend
-        if name not in b.locos or b.loco == name:
+        if name not in getattr(b, 'locos', {}) or b.loco == name:
             return
         qy = self.loco_query(self.holding) if b.active == 'loco' else None
         b.use_loco(name)
@@ -1109,6 +1146,11 @@ class Controller:
     def match(self, kind, query, entry=0):
         b, name = self.backend, self.db_of(kind)
         qn, gain = b.normalize(name, query), self.p['gains'][kind]
+        # The Projector learned the frames a search starts a clip at (the masks below) and the weights of training.
+        if b.kind == 'lmm':
+            plays = is_box_query(kind) and b.active == name and self.bend_plays()
+            m = b.stay(name, qn) if plays else b.match(name, qn, self.p['transitionCost'])
+            return dict(m, kind=kind, qn=qn, gain=gain)
         sb_pre = (is_box_query(kind) and self.cfg.get('scenebot_entry_frames') and b.active == name
                   and b.scenebot_pre(name)[b.frame] == 1)
         on = self.walk_on_from()
@@ -1237,7 +1279,7 @@ class Controller:
             self.matchAt[kind] = self.clock
         if m['same']:
             return
-        dst = b.match_pose(m, self.curr.rootPos, self.curr.rootRot, self.dt, self.clip_speed(m['name'], m['frame']))
+        dst = b.match_pose(m, self.curr.rootPos, self.curr.rootRot, self.dt, self.clip_speed(m['name'], m.get('frame')))
         self.transition(dst)
         b.commit(m)
 

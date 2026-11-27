@@ -51,9 +51,12 @@ def main():
             o += n
         return out
 
-    backend = MMBackend()
+    backend = MMBackend(variant=meta['folder'])
     pm = PickMotion(backend.cfg, backend, os.path.join(DATA, 'physics', 'scene.xml'),
                     os.path.join(DATA, 'physics', 'sonic.json'))
+    pm.load_baked(backend.folder)
+    baked = pm.baked
+    print('pick and place solved ahead: page %d, python %d' % (meta['baked'], len(baked)))
     py_clips = [{k: c[k] for k in ('kind', 'row', 'mirror', 'start', 'stop', 'attach', 'release')} for c in pm.clips]
     print('MuJoCo: page (WASM) %s, python %s' % (meta['mujoco'], mujoco.__version__))
     print('node %s, variant %s' % (meta['node'], meta['variant']))
@@ -81,12 +84,18 @@ def main():
         pm.clear_cache()
         pm.solveMs = 0.0
         t0 = time.perf_counter()
-        changed = pm.sync(case['supports'], case['box'], case.get('bend'))
+        pm.baked = {} if case['solve'] else baked
+        changed = pm.sync(case['supports'], case['box'], case.get('bend'), case['palms'])
         wall = (time.perf_counter() - t0) * 1000.0
         py = [np.array(backend.pose[c['start']:c['stop']]) for c in clips]
 
-        print('\n=== %s  supports %s  box %s  autoSize %s  manual %s  put down %s  bend %s ===' %
-              (case['name'], case['supports'], case['box'], case['autoSize'], case['manual'], case.get('manualPlace'), case.get('bend')))
+        print('\n=== %s  supports %s  palms %s  box %s  autoSize %s  manual %s  put down %s  bend %s ===' %
+              (case['name'], case['supports'], case['palms'], case['box'], case['autoSize'], case['manual'],
+               case.get('manualPlace'), case.get('bend')))
+        ahead = [[bool(i and i.get('baked')) for i in (x['pick'], x['place'])] for x in (case['info'], pm.info)]
+        print('solved ahead (pick, place): js %s, py %s' % (ahead[0], ahead[1]))
+        if ahead[0] != ahead[1]:
+            worst['solved ahead (discrete)'] = 1.0
         after = {'manual': own_manual(pm.manual), 'manualPlace': pm.manualPlace, 'texts': pm.manual_texts()}
         flat = lambda v: json.dumps(v, sort_keys=True)
         num = lambda v: [x for g in v for x in (num(g) if isinstance(g, list) else [g])]
@@ -160,9 +169,27 @@ def main():
         print('lift() py %s' % ['%.4f' % pm.lift(g) for g in meta['liftRows']])
 
     print('\nworst over every case:')
-    for label in [g[0] for g in GROUPS] + ['shown, palm range', 'manual edit (discrete)']:
+    for label in [g[0] for g in GROUPS] + ['shown, palm range', 'manual edit (discrete)', 'solved ahead (discrete)']:
         print('  %-22s %12.3e' % (label, worst.get(label, 0.0)))
     pm.restore()
+
+    # The rows solved ahead are a solve in node (the page's tools/bake_pick.mjs): against this port's own solve.
+    pm.clear_cache()
+    gap, n = 0.0, 0
+    t0 = time.perf_counter()
+    for k, b in sorted(baked.items())[::max(1, len(baked) // 12)]:
+        row, edit = k.split(' ', 1)
+        clip = next(c for c in pm.clips if c['row'] == int(row))
+        e = json.loads(edit)
+        if not e[3] and not any(v for g in e[4] for v in g):
+            continue
+        pm.baked = {}
+        out = pm.solve(clip, pm.source(clip), pm.baked_edit(float(e[3]), e[4][0][1]))
+        gap = max(gap, float(np.max(np.abs(out['rows'].astype(np.float64) - b['rows'].astype(np.float64)))))
+        n += 1
+    pm.baked = baked
+    print('  %-22s %12.3e  (%d of the %d clips solved ahead, solved here in %.1f s)' %
+          ('solved ahead vs solve', gap, n, len(baked), time.perf_counter() - t0))
 
 
 if __name__ == '__main__':

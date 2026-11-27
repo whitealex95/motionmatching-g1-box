@@ -1,21 +1,35 @@
 """The box task: lmm-g1-box's motion generation and tracking, streamed to the deploy node, with SLAM (the map server's
 pose) and live.sam3box's boxes (the map server's objects), on the real G1 or the deploy repo's sim.
 
-It runs the way of lmm-g1-box's page (variant holosoma-v3-box338x335x360-apv5-good2-sbplace-angle60, Play tab,
-physical mode with the SONIC release tracker: the page's defaults of its tag v4.2.3), ported in mm_g1:
-  controller   exact Motion Matching over data/ (the Locomotion Matching Database 'emmboth', the page's default,
-               and the Box Matching Database of sbplace), inertialization, foot locking, root warping, the arrive
+It runs the way of lmm-g1-box's page (Play tab, physical mode with the SONIC release tracker: the page's defaults of
+its tag v5.0), ported in mm_g1. The page's six controllers are --variant times --backend:
+  --variant    the data variant (a folder of data/). sbplace-ahead5-palmup6, the default and the page's: the box 5 cm
+               farther than in the data, both palms up to 6 cm higher on the side faces of a box that stands low
+               (6 cm on the floor, less in a straight line up to 40 cm, nothing above), the shoulders opened 0.6 rad.
+               sbplace: the same frames and databases as the data has them, the page's default up to v4.3
+               (holosoma-v3-box338x335x360-apv5-good2-sbplace-angle60). --box-ahead, --shoulder-open and
+               --palm-up-floor / --palm-up-zero-at are the variant's unless given
+  --backend    mm, the default: exact Motion Matching over data/ (the Locomotion Matching Database 'emmboth', the
+               page's default, and the Box Matching Database). lmm: Learned Motion Matching (Holden et al. 2020),
+               a Projector, a Stepper and a Decompressor for the Box controller of the variant and a set for
+               Locomotion (the EMM takes'). lmm-one: one Projector, Stepper and Decompressor for both controllers.
+               The networks are the page's (data/<variant>/nets, nets_one, data/emm_loco/nets), evaluated as the
+               page evaluates them. With them there is no frame of a database that plays and no pick motion to
+               solve: the Decompressor of the Box controller takes the height under the box and the palm shift as
+               inputs. The settings the networks were trained with stay as trained (LMM_FIXED)
+  controller   inertialization, foot locking, root warping, the arrive
                state and the moving-target rules. Before a grasp and before a release the task has two states
                (Stepping to the box, Bending down. Stepping to the marker, Lowering the box): the walk plays on
                into its SceneBot clip with no search (--walk-on), and a bend ends only by its grasp or release or
                by a cancel, which rises at the frame of the other SceneBot clip with the same joints (--bend-out)
-  pick motion  the pick and the put-down solved again for the height under the box with the pick editor's
-               whole-body IK (pick_worker.py runs the solves beside the control loop)
+  pick motion  (exact search) the pick and the put-down for the height under the box and the palms of that height:
+               the variant's rows solved ahead for 0 to 50 cm every 5 cm (pick_heights), any other height or edit
+               solved with the pick editor's whole-body IK (pick_worker.py runs the solves beside the control loop)
   reference    60 Hz poses resampled to 50 Hz and made 0.2 s at a time, snap-xyyaw every 10 frames onto the
                measured pelvis, held back while the box controller is bent down
-  grasp        while the reference holds a box, each palm pressed 40 N toward it (tau = J^T f at the measured
-               joints, ramped over 0.15 s), and both shoulder rolls opened 0.4 rad while the box controller reaches
-               with empty hands, on the node's arm_tau topic
+  grasp        while the reference holds a box, each palm pressed --palm-force toward it (tau = J^T f at the
+               measured joints, ramped over 0.15 s), and both shoulder rolls opened --shoulder-open while the box
+               controller reaches with empty hands, on the node's arm_tau topic
   boxes        a box reported moved is moved in the controller's world (the page's box sync), and a reference
                that lifts while the box is still seen on the floor drops the hold, so the controller picks the
                box up again where it lies (the page's grip check)
@@ -64,9 +78,10 @@ What differs from the page, because the robot is measured, not simulated:
     radius) took it, in the transition, in 'match' 'engaged' and on the terminal ('engage' is the last check)
 
 The page's Play panel settings are flags with the page's defaults (the data variant's config.json where the page takes
-them from it), set live from UI 3's Settings tab. Four defaults are not the page's since 2026-11-26, from the robot
-session of 2026-11-20 with a box on the floor: --palm-force 10 (40), --shoulder-open 0.6 (0.4), --box-ahead 0.05 (0)
-and --pick-palms 0,0.06,0,0.06 (no shift):
+them from it), set live from UI 3's Settings tab. One default is not the page's since 2026-11-26, from the robot
+session of 2026-11-20 with a box on the floor: --palm-force 10 (the page: 40, since 10 drops the box in its
+simulation). The session's other three values are the default variant's since 2026-11-27 (lmm-g1-box v4.5.1 took
+them): the box 5 cm farther, the shoulders open 0.6 rad, the palms 6 cm up on the floor:
   anchoring        --yaw-gain, --hold
   grasp heuristic  --palm-force, --force-at, --palm-target, --shoulder-squeeze, --wrist-squeeze, --shoulder-open
   pick and place   --pick-speed, --pick-slow, --warp, --leave-moved, --box-entry, --walk-on, --bend-out, --rise,
@@ -168,12 +183,13 @@ from db_page import DbPage
 from deploy_link import BUS_PUB, MODE_IDLE, MODE_PLANNER, MODE_POSE, MODE_STOPPED, BusPublisher, DeployLink, RobotState
 from mm_g1.controller import (ARRIVE_GROUPS, AXIS_GROUPS, QUERY_DB, fill_weights, has_axis_weights, query_weights,
                               torso_tilt)
-from mm_g1.database import DATA, TRAJ_VEL
-from mm_g1.pickmotion import PickMotion
+from mm_g1.database import DATA, DEFAULT_VARIANT, TRAJ_VEL, VARIANTS
+from mm_g1.lmm import nets_bytes
+from mm_g1.pickmotion import PickMotion, palm_rule
 from mm_g1.mathq import hypot, qyaw
 from mm_g1.runner import (CONTROL_DT, GRIP_REF_DZ, HOLDS, GripCheck, StreamRunner, box_yaw_near, pelvis_yaw, sync_box,
                           to_present)
-from mm_g1.sim import Sim
+from mm_g1.sim import BACKENDS, Sim
 from pick_worker import PickWorker
 from route_follow import ROUTE_NAMES, RouteFollow, moving
 
@@ -205,8 +221,17 @@ PICK_MANUAL = {'pick_forward': 'forward', 'pick_left': 'left', 'pick_up': 'up', 
 # The put down's own manual edit (PickMotion.manualPlace), used with --place-edit own. The box is the pick's.
 PLACE_MANUAL = {'place_edit_forward': 'forward', 'place_edit_left': 'left', 'place_edit_up': 'up',
                 'place_edit_yaw': 'yaw', 'place_edit_palms': 'grasp', 'place_edit_grip_keep': 'gripKeep'}
+# Palms by the height (Sim.palm_rule): how far up their side faces both palms hold a box on the floor, and the height
+# under the box from which they hold it as the data does.
+PALM_RULE_FLAGS = {'palm_up_floor': 'floor', 'palm_up_zero_at': 'zeroAt'}
 PAGE_FLAGS = ('hold', 'yaw_gain', 'foot_lock', 'foot_land', 'retry_lift', 'shoulder_open_from', *GRASP_FLAGS,
-              *CONTROLLER_FLAGS, *THRESHOLD_FLAGS, *WEIGHT_FLAGS, *PICK_FLAGS, *PICK_MANUAL, 'place_edit', *PLACE_MANUAL)
+              *CONTROLLER_FLAGS, *THRESHOLD_FLAGS, *WEIGHT_FLAGS, *PICK_FLAGS, *PICK_MANUAL, 'place_edit', *PLACE_MANUAL,
+              *PALM_RULE_FLAGS)
+# With Learned Motion Matching these stay what the networks were trained with (the page disables or hides them): the
+# Locomotion of the EMM takes, one Box set, the clips at their own speed, the walk into the SceneBot clip, the weights
+# of the databases, the variant's palms by the height and no manual edit of the pick motion.
+LMM_FIXED = ('loco', 'box_db', 'pick_speed', 'pick_slow', 'walk_on', *WEIGHT_FLAGS, *PICK_FLAGS, *PICK_MANUAL,
+             'place_edit', *PLACE_MANUAL, *PALM_RULE_FLAGS)
 # The seed's rules that are not the page's, in the order a re-plan checks them (UI 3's Anchoring card).
 SEED_FLAGS = ('skip_stopped', 'skip_stale', 'max_seed_jump', 'keep_out', 'pre_pose_full', 'track_delay', 'strip_seed_turns')
 # When a report of the box may move the controller's box (UI 3's Box tab, BoxDriver.box_gate).
@@ -214,7 +239,7 @@ BOX_LOCK_FLAGS = ('box_lock', 'box_lock_moving', 'box_freeze', 'box_lock_need', 
 LIVE_FLAGS = ('run_scale', 'tour_speed', 'tour_lookahead', 'tour_stand_speed', 'tour_stand_ramp', 'frame', 'place_ahead', 'place_left', *PAGE_FLAGS, 'empty_gap', 'table_min', *SEED_FLAGS,
               'objects_s', 'reach_fresh_s', 'sync_move', 'sync_turn', 'sync_search', 'sync_need',
               'sync_agree', *BOX_LOCK_FLAGS, 'place_plan_wait', 'follow_s', 'obstacle_radius')
-RESTART_FLAGS = ('loco', 'lookahead', 'box_size', 'assoc_radius', 'fresh_s', 'grip_phys_dz', 'grip_need',
+RESTART_FLAGS = ('variant', 'backend', 'net_sums', 'loco', 'lookahead', 'box_size', 'assoc_radius', 'fresh_s', 'grip_phys_dz', 'grip_need',
                  'fix_range_bias')
 GRID_DIM = 17 * 11
 L_SHOULDER_ROLL, R_SHOULDER_ROLL = 16, 23              # in the MuJoCo order of the 29 joints
@@ -246,7 +271,10 @@ WALK_DONE_M = 0.25         # pages/index.js playInput: a walk to a clicked point
 SHOULDER_ROLL_KP = 14.251                              # the node's default shoulder roll kp (the page's SONIC kp too)
 WRIST_YAW_KP = 16.778                                  # the node's default wrist yaw kp (policy_parameters.hpp STIFFNESS_4010)
 G1_XML = os.path.join(ROOT, 'assets', 'unitree_g1', 'g1.xml')
-MODEL_VERSION = 'lmm-g1-box sbplace, Locomotion emmboth'
+BACKEND_NAMES = {'mm': 'Motion Matching', 'lmm': 'Learned Motion Matching, a set of networks for each controller',
+                 'lmm-one': 'Learned Motion Matching, one set of networks for both controllers'}
+OP_DEFAULTS = {}           # the argparse defaults of LMM_FIXED, set in main()
+SHOULDER_OPEN = 0.4        # rad: the page's GRASP_DEFAULT, for a variant whose config.json names none
 LOCO_NAMES = {0: 'IDLE', 1: 'SLOW_WALK', 2: 'WALK', 3: 'RUN'}
 TASK_STATES = {'pick-pre': 'PICK', 'pick-post': 'PICK', 'place-pre': 'PLACE', 'place-post': 'PLACE'}
 TABLE_MIN = 0.1
@@ -709,12 +737,35 @@ class BoxRoute:
 class BoxDriver:
     def __init__(self, args):
         self.args = args
-        self.sim = Sim.build(loco=args.loco)
+        self.flags = None               # OP.Flags: UI 3's list of the driver's flags
+        self.lmm = args.backend != 'mm'
+        if self.lmm:
+            for name in LMM_FIXED:
+                if getattr(args, name) != OP_DEFAULTS[name]:
+                    self.say(f"--{name.replace('_', '-')}: left at its default with --backend {args.backend}, which the "
+                             'networks were trained with')
+                    setattr(args, name, OP_DEFAULTS[name])
+        self.sim = Sim.build(loco=args.loco, variant=args.variant, backend=args.backend, exact=args.net_sums == 'page')
         self.sim.box_size = list(args.box_size)
-        pm = PickMotion(self.sim.cfg, self.sim.controller.backend, os.path.join(DATA, 'physics', 'scene.xml'),
-                        os.path.join(DATA, 'physics', 'sonic.json'))
-        self.pick_worker = PickWorker(pm, self.say)
-        self.sim.pick_motion, self.sim.pick_motion_gate = pm, self.pick_worker
+        cfg, mm = self.sim.cfg, self.sim.mm
+        self.model_version = f'lmm-g1-box {args.variant}, {BACKEND_NAMES[args.backend]}, Locomotion {args.loco}'
+        self.nets_mb = round(nets_bytes(self.sim.controller.backend.nets) / 1e6, 1) if self.lmm else None
+        rule = palm_rule(cfg)
+        # the variant's own defaults of the settings that are not the controller's
+        self.own_defaults = {'shoulder_open': cfg.get('shoulder_open_rad', SHOULDER_OPEN),
+                             'palm_up_floor': rule['floor'], 'palm_up_zero_at': rule['zeroAt']}
+        for name, v in self.own_defaults.items():
+            if getattr(args, name) is None:
+                setattr(args, name, v)
+        self.pick_worker = None
+        if not self.lmm:
+            pm = PickMotion(cfg, mm, os.path.join(DATA, 'physics', 'scene.xml'), os.path.join(DATA, 'physics', 'sonic.json'))
+            ahead = pm.load_baked(mm.folder)
+            self.pick_worker = PickWorker(pm, self.say)
+            self.sim.pick_motion, self.sim.pick_motion_gate = pm, self.pick_worker
+            self.say(f'pick motion: {len(pm.baked) // max(1, len(pm.clips))} heights and palm shifts solved ahead in '
+                     f'data/{args.variant}' if ahead else 'pick motion: none solved ahead, every height is solved here')
+        self.say(f'controller: {self.model_version}' + (f', {self.nets_mb} MB of networks' if self.lmm else ''))
         self.pick_clip_sent = {}
         self.sim.reset_robot()
         step = self.sim.step
@@ -731,7 +782,8 @@ class BoxDriver:
         c = self.sim.controller
         self.variant_defaults = {**{n: page_choice(n, c.p[k]) for n, k in CONTROLLER_FLAGS.items()},
                                  **{n: c.p[k][act] for n, (k, act) in THRESHOLD_FLAGS.items()},
-                                 **{n: list(c.p['weights'][k]) for n, k in WEIGHT_FLAGS.items()}}
+                                 **{n: list(c.p['weights'][k]) for n, k in WEIGHT_FLAGS.items()},
+                                 **self.own_defaults}
         self.apply_page_settings()
         self.box_turn = 2 * math.pi / self.sim.cfg['box_sides']
         self.mode = MODE_IDLE
@@ -785,10 +837,9 @@ class BoxDriver:
         self.phase = 'idle'
         self.trace = open(args.trace, 'w') if args.trace else None
         self.ui = None                  # 'window' | 'terminal' | 'no-window' | 'headless'
-        self.flags = None               # OP.Flags: UI 3's list of the driver's flags
         self.keys_from = None
         self.box_route = BoxRoute(self)
-        self.clips = ClipTable(self.sim.controller.backend, self.sim.controller.torso)
+        self.clips = ClipTable(self.sim.mm, self.sim.controller.torso)
         self.db_page = None
         if args.db_port and args.headless is None:
             try:
@@ -1168,6 +1219,11 @@ class BoxDriver:
             bad = weights_error(self.sim.cfg, WEIGHT_FLAGS[name], v)
             if bad:
                 return self.say(f'UI 3: {fl.flag(name)} {bad}')
+        if self.lmm and name in LMM_FIXED:
+            return self.say(f'UI 3: {fl.flag(name)} stays at its default with --backend {self.args.backend}, which the '
+                            'networks were trained with')
+        if (name == 'palm_up_floor' and not 0 <= v <= 0.1) or (name == 'palm_up_zero_at' and not 0.1 <= v <= 0.6):
+            return self.say(f'UI 3: {fl.flag(name)} {v:g} refused: ' + ('0 to 0.1 m' if name == 'palm_up_floor' else '0.1 to 0.6 m'))
         old = getattr(self.args, name)
         setattr(self.args, name, v)
         if name in BOX_LOCK_FLAGS:
@@ -1219,12 +1275,14 @@ class BoxDriver:
                 c.set_weights(kind, v)
         if only in (None, 'retry_lift'):
             self.sim.retry_lift = a.retry_lift == 'on'
+        if only in (None, *PALM_RULE_FLAGS):
+            self.sim.palm_rule = {key: float(getattr(a, name)) for name, key in PALM_RULE_FLAGS.items()}
         pm = self.sim.pick_motion
         for name, key in PICK_FLAGS.items():
-            if only in (None, name):
+            if pm is not None and only in (None, name):
                 pm.settings[key] = getattr(a, name) == 'on'
         for name, key in PICK_MANUAL.items():
-            if only not in (None, name):
+            if pm is None or only not in (None, name):
                 continue
             v = getattr(a, name)
             pm.manual[key] = (v == 'on' if key == 'gripKeep' else None if key == 'box' and v == 'data' else
@@ -1235,7 +1293,7 @@ class BoxDriver:
             for name in PLACE_MANUAL:
                 setattr(a, name, getattr(a, name.replace('place_edit_', 'pick_')))
                 self.flags.note_live(name, getattr(a, name))
-        if only in (None, 'place_edit', *PLACE_MANUAL):
+        if pm is not None and only in (None, 'place_edit', *PLACE_MANUAL):
             palms = lambda v: [[float(x) for x in v.split(',')[2 * h:2 * h + 2]] for h in (0, 1)]
             pm.manualPlace = None if a.place_edit != 'own' else {
                 key: (getattr(a, name) == 'on' if key == 'gripKeep' else palms(getattr(a, name)) if key == 'grasp'
@@ -2074,7 +2132,7 @@ class BoxDriver:
     def walks_to_scenebot(self):
         """The page's walksToSceneBot: whether a walk of the variant ends in the SceneBot pick, and in the place."""
         c = self.sim.controller
-        b = c.backend
+        b = self.sim.mm
         return {kind: any(w['kind'] == kind for w in b.walk_ranges(c.db_of(kind))) for kind in ('pick', 'place')}
 
     def bends_of(self):
@@ -2082,7 +2140,7 @@ class BoxDriver:
         at (MMBackend.rise_of). owns: whether another clip has a pick or a place of its own in the Box Matching
         Database."""
         c = self.sim.controller
-        b = c.backend
+        b = self.sim.mm
 
         def rises(kind):
             name = c.db_of(kind)
@@ -2174,6 +2232,12 @@ class BoxDriver:
         xyyaw = lambda p, yaw: [round(float(p[0]), 3), round(float(p[1]), 3), round(float(yaw), 3)]
         last, rows = {}, {k: weight_rows(cfg, c, k) for k in QUERY_DB}
         for kind, m in c.lastMatch.items():
+            if self.lmm:
+                # The Projector gives features, not a frame, and learned the weights of the databases.
+                cost = m['cost']
+                last[kind] = {'cost': None if cost is None else round(float(cost), 3), 'g': None, 'clip': None,
+                              'db': m['name'], 'wcost': None, 'share': []}
+                continue
             sizes = [r['size'] for r in rows[kind]]
             e = np.asarray(m['gain'], float) * (np.asarray(m['qn'], float) - np.asarray(m['features'], float)) ** 2   # (F,)
             err = np.add.reduceat(e, np.cumsum([0] + sizes[:-1]))                                             # (R,)
@@ -2189,7 +2253,7 @@ class BoxDriver:
         r = c.commit if phase and not pre else None
         pb, pt = w.pick_box(), w.place_target
         g = frame.tag.get('g')
-        cg = None if b.active is None else int(b.db[b.active].idx[b.frame])
+        cg = None if self.lmm or b.active is None else int(b.db[b.active].idx[b.frame])
         pg = self.runner.frame_at(self.runner.produced - 1).tag.get('g')
         robot, ctrl, plan = self.clips.of(g), self.clips.of(cg), self.clips.of(pg)
         p = c.p
@@ -2254,7 +2318,13 @@ class BoxDriver:
                                  'match': match}
         self.publish_pick_clips()
         self.bus.publish(STATE_TOPIC, {
-            'mode': self.mode, 'variant': 'box', 'model_version': MODEL_VERSION,
+            'mode': self.mode, 'variant': 'box', 'model_version': self.model_version,
+            'controller_set': {'variant': self.args.variant, 'page_variant': self.sim.cfg.get('variant'),
+                               'backend': self.args.backend, 'backend_name': BACKEND_NAMES[self.args.backend],
+                               'variants': list(VARIANTS), 'backends': list(BACKENDS), 'backend_names': BACKEND_NAMES,
+                               'nets_mb': self.nets_mb, 'fixed': list(LMM_FIXED) if self.lmm else [],
+                               'palms': dict(self.sim.palms), 'palm_rule': dict(self.sim.palm_rule),
+                               'supports': dict(self.sim.supports)},
             'root_xy': None if cur is None else cur.qpos[0:2].tolist(),
             'root_yaw': None if cur is None else pelvis_yaw(cur.qpos),
             'ahead': [] if r is None else [r.frame_at(f).qpos[0:2].round(3).tolist() for f in range(self.cur, r.produced, 5)],
@@ -2270,7 +2340,7 @@ class BoxDriver:
                 'skipped': {**self.skips, 'hold': r.held_back, 'keep_out': r.kept_out}},
             'phase': self.phase, 'task': task, 'box_lock': self.box_lock_state(), 'match': match,
             'controller': None if cur is None else self.controller_state(cur),
-            'pick_motion': finite(self.pick_worker.state(self.sim.supports)),
+            'pick_motion': None if self.pick_worker is None else finite(self.pick_worker.state(self.sim.supports)),
             'grasp_trace': self.grasp_trace_state(),
             'db_port': None if self.db_page is None else self.db_page.port,
             'box_route': None if self.box_route is None else self.box_route.state(),
@@ -2287,7 +2357,7 @@ class BoxDriver:
         """The Pick motion card's viewer: each kind's clip once it plays a new edit, and every PICK_CLIP_EVERY s."""
         pm, now = self.sim.pick_motion, time.time()
         for kind in ('pick', 'place'):
-            if pm.info[kind] is None:
+            if pm is None or pm.info[kind] is None:
                 continue
             sent = self.pick_clip_sent.get(kind)
             if sent is not None and sent[0] == pm.applied[kind] and now - sent[1] < PICK_CLIP_EVERY:
@@ -2634,8 +2704,23 @@ def main():
     ap.add_argument('--robot-port', type=int, default=5557)
     ap.add_argument('--map-rep', default='tcp://127.0.0.1:5591', help="live.server's REP")
     ap.add_argument('--bus-pub', default=BUS_PUB)
+    ap.add_argument('--variant', default=DEFAULT_VARIANT, choices=list(VARIANTS),
+                    help="the data variant, a folder of data/ (the page's ?variant=). sbplace-ahead5-palmup6, the "
+                         "page's default since lmm-g1-box v4.5.1: the box 5 cm farther than in the data, both palms up "
+                         'to 6 cm higher on the side faces of a box that stands low, the shoulders opened 0.6 rad. '
+                         "sbplace: as the data has it, the page's default up to v4.3. The frames and the databases are "
+                         'the same')
+    ap.add_argument('--backend', default='mm', choices=BACKENDS,
+                    help="what plays the variant (the page's ?backend=). mm: Motion Matching, the exact search. lmm: "
+                         'Learned Motion Matching, a Projector, a Stepper and a Decompressor for each controller. '
+                         'lmm-one: one Projector, Stepper and Decompressor for both controllers')
+    ap.add_argument('--net-sums', default='fast', choices=('fast', 'page'),
+                    help='how the networks of --backend lmm and lmm-one are evaluated. fast: one float32 matrix product '
+                         "a layer. page: every sum rounded to float32 after each term, the page's values bit for bit, "
+                         'which the parity checks use (3 to 4 times the time). The two differ by 1e-6 to 5e-5 in an output')
     ap.add_argument('--loco', default='emmboth', choices=('nsm', 'emm', 'emmcarry', 'emmboth'),
-                    help="the Locomotion Matching Database (the page's default emmboth: EMM's walks and carry spans)")
+                    help="the Locomotion Matching Database (the page's default emmboth: EMM's walks and carry spans, "
+                         'which the networks of --backend lmm and lmm-one were trained with)')
     ap.add_argument('--lookahead', type=int, default=60,
                     help='50 Hz frames made past the commit point. The node plays a frame only once 46 frames follow it '
                          '(its encoder looks 45 ahead), so 46 + the 10-frame replan step + a margin. The page uses 25: '
@@ -2646,9 +2731,10 @@ def main():
                     help='N on each palm (or wrist, --force-at) toward the box. 10 since 2026-11-26, from the robot '
                          'session of 2026-11-20 (the page: 40). That session took a 12 in box from the top of a '
                          '16 in box with 30')
-    ap.add_argument('--shoulder-open', type=float, default=0.6,
-                    help='rad of outward shoulder roll while the box controller reaches with empty hands. 0.6 since '
-                         '2026-11-26, from the robot session of 2026-11-20 (the page: 0.4)')
+    ap.add_argument('--shoulder-open', type=float, default=None,
+                    help="rad of outward shoulder roll while the box controller reaches with empty hands (default: the "
+                         "variant's: 0.6 in sbplace-ahead5-palmup6, from the robot session of 2026-11-20, 0.4 in "
+                         'sbplace)')
     ap.add_argument('--shoulder-kp', type=float, default=SHOULDER_ROLL_KP,
                     help="the node's shoulder roll kp, which turns --shoulder-open into an arm_tau torque (the node's "
                          "default gains; 40 with the lab's --debug-arm-pd-gains)")
@@ -2729,10 +2815,10 @@ def main():
     g.add_argument('--loco-target', choices=('arrive', 'stance', 'centre'), default='arrive',
                    help="Locomotion walks to the box's stance, arriving there in 1 s (the Arriving query), to the stance "
                         'along its axis, or to the box or marker centre')
-    g.add_argument('--box-ahead', type=float, default=0.05,
+    g.add_argument('--box-ahead', type=float, default=None,
                    help='m: the pick and place motions take the box this much farther from the robot than the data '
-                        '(0-0.1). 0.05 since 2026-11-26: in the robot session of 2026-11-20 the robot kept hitting '
-                        'the box (the page: 0)')
+                        "(0-0.1). Default: the variant's: 0.05 in sbplace-ahead5-palmup6 (in the robot session of "
+                        '2026-11-20 the robot kept hitting the box), 0 in sbplace')
     g.add_argument('--turn-rate', type=float, default=60.0,
                    help='deg/s: the simulation object of Locomotion turns at most this fast, so a turn to a target '
                         'behind the robot is no faster than a small one (0: no limit, the rule up to lmm-g1-box v4.2.1)')
@@ -2756,10 +2842,18 @@ def main():
     g.add_argument('--pick-up', type=float, default=0.0,
                    help='m: with --pick-height off, the box at rest this high for the pick and the put-down')
     g.add_argument('--pick-yaw', type=float, default=0.0, help='rad: the box at rest turned this much')
-    g.add_argument('--pick-palms', type=palms4, default='0,0.06,0,0.06',
-                   help='m, LX,LZ,RX,RZ: each palm moved along and up its side face of the box. Both palms 6 cm up '
-                        'since 2026-11-26, from the robot session of 2026-11-20 (the page: 0,0,0,0). That session '
-                        'took a 12 in box from the top of a 16 in box with no shift')
+    g.add_argument('--pick-palms', type=palms4, default='0,0,0,0',
+                   help='m, LX,LZ,RX,RZ: each palm moved along and up its side face of the box, added to the palms by '
+                        'the height (--palm-up-floor)')
+    g.add_argument('--palm-up-floor', type=float, default=None,
+                   help='m, palms by the height: both palms hold a box on the floor this much higher on its side '
+                        'faces, less in a straight line the higher the box stands, and a put-down keeps what its box '
+                        "was picked up with (0-0.1, 0: no shift at any height). Default: the variant's: 0.06 in "
+                        'sbplace-ahead5-palmup6 (the robot session of 2026-11-20 took a box on the floor so, and a 12 '
+                        'in box from the top of a 16 in box with no shift), 0 in sbplace')
+    g.add_argument('--palm-up-zero-at', type=float, default=None,
+                   help="m: from this height under the box the palms hold it as the data does (default: the variant's, "
+                        '0.4)')
     g.add_argument('--pick-grip-keep', choices=('on', 'off'), default='off',
                    help='the palms keep the grip of the grasp on the held box (only with an edit: the page skips it '
                         'for a box on the floor with no other change)')
@@ -2896,6 +2990,11 @@ def main():
                     help="no window of its own: UI 3 (the map server's /ui3 page, up with the map server) sends the keys, the box keys and the mode commands")
     ap.add_argument('--smoke-frames', type=int, default=None, help='(testing) close the window after N drawn frames')
     args = ap.parse_args()
+    if args.palm_up_floor is not None and not 0 <= args.palm_up_floor <= 0.1:
+        ap.error('--palm-up-floor: 0 to 0.1 m')
+    if args.palm_up_zero_at is not None and not 0.1 <= args.palm_up_zero_at <= 0.6:
+        ap.error('--palm-up-zero-at: 0.1 to 0.6 m')
+    OP_DEFAULTS.update({n: ap.get_default(n) for n in LMM_FIXED})
     flags = OP.Flags(ap, args, LIVE_FLAGS, RESTART_FLAGS)
     if args.headless is not None:
         run_headless(args)

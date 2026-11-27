@@ -1,12 +1,14 @@
 # The box task for the Unitree G1
 
 The G1 walks to a box, picks it up, carries it and puts it down, the way of lmm-g1-box's page
-([jhkim.me/lmm-g1-box](https://jhkim.me/lmm-g1-box/?physics=1&tracker=sonic_release&variant=holosoma-v3-box338x335x360-apv5-good2-sbplace-angle60&tab=play):
-the variant `holosoma-v3-box338x335x360-apv5-good2-sbplace-angle60`, the Play tab, physics on, the tracker
-`sonic_release`, the page's defaults of its tag `v4.2.3`, `9c45ac7`). The page's controller and its pick motion (the pick
-editor's whole-body IK, which solves the pick and the put-down again for the height under the box) are ported here
-from its JavaScript (lmm-g1-box `web/js/`) to Python in `mm_g1/`, and the page's motion data is copied into `data/`
-(`data/README.md` lists each file, its SHA-256 and its terms). Nothing here reads lmm-g1-box.
+([jhkim.me/lmm-g1-box](https://jhkim.me/lmm-g1-box/?physics=1&tracker=sonic_release&tab=play):
+the Play tab, physics on, the tracker `sonic_release`, the page's defaults of its tag `v5.0`, `3bce03f`). The page has
+six controllers since v5.0 and so has this driver: two data variants, each played by Motion Matching (the exact
+search) or by Learned Motion Matching in two forms (*The six controllers* below). The page's controller, its
+networks' evaluation and its pick motion (the pick editor's whole-body IK, which solves the pick and the put-down
+again for the height under the box) are ported here from its JavaScript (lmm-g1-box `web/js/`) to Python in
+`mm_g1/`, and the page's motion data and networks are copied into `data/` (`data/README.md` lists each file, its
+SHA-256 and its terms). Nothing here reads lmm-g1-box.
 
 `sonic_g1_box/mm_driver.py` streams the reference to the SONIC node of
 [motionmatching-g1-deploy](https://github.com/whitealex95/motionmatching-g1-deploy), on the real G1 or in that repo's
@@ -17,10 +19,12 @@ MuJoCo sim. The robot's pose comes from the map server (the Mid-360 with FAST-LI
 
 | file | port of (lmm-g1-box `web/js/`) | what it holds |
 |---|---|---|
-| `mm_g1/database.py` | `mm/controller.js` (`loadMMData`, `loadLoco`, `MMBackend`) | the Animation Database, the Box Matching Database and the Locomotion Matching Database (`emmboth` is built at load time from `emm_loco` and `emm_carry`), exact search, the tables of the walks that end in a SceneBot clip and of the frame each bend rises at |
+| `mm_g1/database.py` | `mm/controller.js` (`loadMMData`, `loadLoco`, `MMBackend`), `mm/variants.js` | the data variants (`VARIANTS`: a variant's own folder and the folder of the frames it shares), the Animation Database, the Box Matching Database and the Locomotion Matching Database (`emmboth` is built at load time from `emm_loco` and `emm_carry`), exact search, the tables of the walks that end in a SceneBot clip and of the frame each bend rises at |
+| `mm_g1/lmm.py` | `mm/controller.js` (`loadLMM`, `LMMBackend`) | Learned Motion Matching: the Projector in place of the search, the Stepper in place of the next frame, the Decompressor in place of the Animation Database, with the height the box stands at and the palm shift as inputs of the Box controller's Decompressor |
+| `mm_g1/nnet.py` | `mm/nnet.js` | a network of the page's float16 files, with the page's sums bit for bit (`evaluate`) or one matrix product a layer (`evaluate_fast`) |
 | `mm_g1/controller.py` | `mm/controller.js` (`Controller`) | Locomotion and the box controller, inertialization, the simulation object and trajectory, root warping, the moving-target rules, the walk that plays on into its SceneBot clip, the cancel of a bend |
 | `mm_g1/ik.py` | `mm/ik.js` | foot locking |
-| `mm_g1/pickmotion.py` | `mm/pickmotion.js` | the pick motion: the pick and the put-down solved again for the height under the box, the box size and the Pick motion tab's edits (the put-down's own, when it has one), put into the Animation Database |
+| `mm_g1/pickmotion.py` | `mm/pickmotion.js` | the pick motion: the pick and the put-down solved again for the height under the box, the box size, the palms by the height and the Pick motion tab's edits (the put-down's own, when it has one), put into the Animation Database. The heights and palm shifts a variant has solved ahead (`pick_heights.*`) take no solve |
 | `mm_g1/pickedit.py`, `mm_g1/bodyik.py`, `mm_g1/mirror.py` | `edit/pickedit.js`, `edit/bodyik.js`, `edit/mirror.js` | the pick editor's solve: the whole-body IK on the simulated G1 of `data/physics/` (MuJoCo), the mirrored clips |
 | `mm_g1/sim.py` | `mm/sim.js`, `mm/scenario.js` | the boxes, the pick and place targets, the grasp and the release, the scripted sequence |
 | `mm_g1/mathq.py` | `mm/math.js` | vectors, quaternions, springs |
@@ -72,26 +76,71 @@ The box must be the variant's, 0.338 x 0.335 x 0.36 m. `README_BOX_SIM.md` (*The
 `README_BOX_REAL.md` (*Keys in the box driver window*, *Driver options*) have the keys, the results and what
 each default below is for.
 
+## The six controllers
+
+lmm-g1-box v5.0 has two data variants and three ways to play each. The driver takes both as flags, and UI 3's
+*Controller* card (the deploy repo, the Settings tab) restarts the driver with another pair, not in POSE.
+
+| `--variant` | on the page | what it is |
+|---|---|---|
+| `sbplace-ahead5-palmup6` (default) | `holosoma-v3-box338x335x360-apv5-good2-sbplace-angle60-ahead5-palmup6`, the page's default since v4.5.1 | the settings found on the real robot (the session of 2026-11-20): the box taken as 5 cm farther than in the data, both palms 6 cm up the side faces of a box on the floor, less in a straight line the higher the box stands and as the data from 40 cm on, the shoulders open 0.6 rad |
+| `sbplace` | `holosoma-v3-box338x335x360-apv5-good2-sbplace-angle60`, the page's default up to v4.3 | no shift of the box or the palms, the shoulders open 0.4 rad |
+
+Both variants have the same frames and databases (`data/sbplace/`). A variant's own files are its `config.json`, its
+picks solved ahead (`pick_heights.*`) and its networks.
+
+| `--backend` | what plays | files |
+|---|---|---|
+| `mm` (default) | Motion Matching: the exact search of the Matching Databases, the frames of the Animation Database | the databases |
+| `lmm` | Learned Motion Matching, a set of networks for each controller: a Projector, a Stepper and a Decompressor for the Box controller of the variant (`data/<variant>/nets/`) and a set for Locomotion (`data/emm_loco/nets/`) | 4.9 MB of networks |
+| `lmm-one` | Learned Motion Matching, one set of networks for both controllers (`data/<variant>/nets_one/`) | 2.6 MB of networks |
+
+With Learned Motion Matching the Projector takes the place of the search, the Stepper of the next frame and the
+Decompressor of the Animation Database. The Decompressor of the Box controller takes the height the box stands at
+(0 to 50 cm, a higher box is picked up as at 50 cm) and the palm shift as inputs, so no pick motion is solved. What
+the networks learned stays as it is: the Locomotion data (`--loco`), the box database (`--box-db`), the speed of the
+box clips (`--pick-speed`, `--pick-slow`), the end of a walk (`--walk-on`), the weights, the pick motion's flags and
+the palms by the height. The driver says so for each such flag on its command line and runs its default, and UI 3
+greys those rows. Another box size and a manual edit of the pick motion are for `--backend mm` only. The driver still
+loads the databases, for what it shows (the state chart's tables of the walks and the bends, the database page):
+the robot's motion comes from the networks alone, and UI 3's Matching card has no frame or clip to draw.
+
+`--net-sums` picks how the networks are evaluated: `fast` (default), one matrix product a layer in float32, or
+`page`, each sum rounded to float32 after every term as the page's JavaScript does, bit for bit. The two differ by
+1e-6 to 5e-5 in a network's output. A re-plan of 60 frames took 176 ms with `mm`, 60 ms with `lmm` and `fast` and
+125 ms with `page` (medians, on a machine loaded by other work, 2026-11-27).
+
+The page's own notes on Learned Motion Matching (its README and CHANGELOG under v5.0): in its kinematic mode both
+forms finish its scripted sequence in both variants. In its physical mode with SONIC release the run it opens with
+finishes with `lmm-one` in both variants and stops with `lmm` in both, the robot standing still beside its stance in
+the arrive state of Locomotion while it carries a box, and the one set is less exact on the frames of the Box
+controller. The deploy repo's `README_BOX_SIM.md`, *Results*, has our sim runs of the six.
+
 ## The page's settings
 
 The settings of the page's Play panel are flags of `mm_driver.py`, each with the page's default. Where the page takes
 the default from the data variant's `config.json`, the driver takes the same value. UI 3's *Settings* tab (the deploy
 repo, `README_BOX_SIM.md`, *UI 3*) sets them while the driver runs, and a restart from UI 3 keeps them.
 
-Four defaults are not the page's since 2026-11-26. They are what the robot session of 2026-11-20 ended with for a box
-on the floor: `--palm-force` 10 N (the page: 40), `--shoulder-open` 0.6 rad (0.4), `--box-ahead` 5 cm (0: the robot
-kept hitting the box) and `--pick-palms 0,0.06,0,0.06`, both palms 6 cm up their side faces (no shift). A 12 in box on
-top of a 16 in box was taken in that session with no palm shift and 30 N (`--pick-palms 0,0,0,0 --palm-force 30`).
-`mm_g1/` keeps the page's values (`boxAhead` 0, no manual edit), so the parity checks are not changed. The deploy
-repo's `README_BOX_REAL.md`, *Defaults from the robot session of 2026-11-20*, has what each does. The sim does not
-agree with the robot: in its floor session the box left the hands in the carry with these values in 3 of 3 runs,
-where the page's put it down in 5 of 7 (the deploy repo's `README_BOX_SIM.md`, *Results*), so a sim session takes
-the page's on the command line: `--palm-force 40 --shoulder-open 0.4 --box-ahead 0 --pick-palms 0,0,0,0`.
+One default is not the page's: `--palm-force` 10 N (the page: 40), from the robot session of 2026-11-20 with a box on
+the floor. The other three values that session ended with are the default data variant's own since lmm-g1-box v4.5.1,
+so the driver takes them from its `config.json` as the page does: the box 5 cm farther than in the data
+(`--box-ahead`), the shoulders open 0.6 rad (`--shoulder-open`) and both palms 6 cm up their side faces for a box on
+the floor (`--palm-up-floor`, with `--palm-up-zero-at` 0.4 m: the palms by the height). `--variant sbplace` has 0,
+0.4 rad and no palm shift. From 2026-11-26 to the port of v5.0 the driver set all four itself, the palms as the
+manual edit `--pick-palms 0,0.06,0,0.06`, at every height: that default is `0,0,0,0` again, and the variant's rule
+moves the palms 6 cm on the floor and not at all from 40 cm on. That agrees with the robot session, where a 12 in box
+on top of a 16 in box was taken with no palm shift and 30 N (`--palm-force 30`). The page keeps 40 N: the real robot
+had boxing gloves on its hands, the page's simulation has bare palms, and with 10 N the box drops there while the
+robot carries it (the page's README). In our sim it does too (the deploy repo's `README_BOX_SIM.md`, *Results*), so a
+sim session takes `--palm-force 40` on the command line. The deploy repo's `README_BOX_REAL.md`, *Defaults from the robot
+session of 2026-11-20*, has what each value does.
 
 | page setting | flag | default |
 |---|---|---|
 | Anchoring | `--yaw-gain` (snap-xyyaw: 1, snap-xy: 0), `--hold` | 1, `low` |
-| Grasp heuristic (and its nine presets) | `--palm-force`, `--force-at` (the force on the palms or on the wrists), `--palm-target`, `--shoulder-squeeze`, `--wrist-squeeze`, `--shoulder-open` | 10 N (the page: 40), `palm`, `box`, 0, 0, 0.6 rad (the page: 0.4) |
+| Grasp heuristic (and its nine presets) | `--palm-force`, `--force-at` (the force on the palms or on the wrists), `--palm-target`, `--shoulder-squeeze`, `--wrist-squeeze`, `--shoulder-open` | 10 N (the page: 40), `palm`, `box`, 0, 0, the variant's: 0.6 rad, `sbplace` 0.4 |
+| Data variant, what plays it (*The six controllers*) | `--variant`, `--backend`, `--net-sums` | `sbplace-ahead5-palmup6`, `mm`, `fast` |
 | Pick and place speed, slowed down | `--pick-speed`, `--pick-slow` | 1, `clip` |
 | Root warping, leave when moved | `--warp`, `--leave-moved` | `pickstep`, 0.5 m |
 | Box search, rising, transition cost | `--box-entry`, `--rise`, `--transition-cost` | `walk`, `finish`, 0 |
@@ -99,7 +148,7 @@ the page's on the command line: `--palm-force 40 --shoulder-open 0.4 --box-ahead
 | A bend ends | `--bend-out` (`cancel`: only by its grasp or release, or by a cancel, which rises at the frame of the other SceneBot clip with the same joints, with no search. `leave`: back to Locomotion while upright, a cancel only while bent, at the frame the search finds) | `cancel` |
 | Upright tilt, box database | `--upright-tilt`, `--box-db` | 30 deg, `same` |
 | Foot locking, a foot still in the air when its contact starts | `--foot-lock`, `--foot-land` (m above the playing frame's foot, `off`: locked at once) | `on`, 0.02 m |
-| Walk to, box farther than in the data | `--loco-target` (`arrive`: the stance, arriving there in 1 s; `stance`; `centre`), `--box-ahead` | `arrive`, 0.05 m (the page: 0) |
+| Walk to, box farther than in the data | `--loco-target` (`arrive`: the stance, arriving there in 1 s; `stance`; `centre`), `--box-ahead` | `arrive`, the variant's: 0.05 m, `sbplace` 0 |
 | Turning in Locomotion: turn speed limit, rotation halflife | `--turn-rate` (deg/s the simulation object of Locomotion turns at most, `0`: no limit), `--rot-halflife` (s, the halflife of the spring that turns it) | 60 deg/s (no limit until v4.2.1), 0.27 s |
 | Matching weights | `--weights-loco`, `--weights-arrive`, `--weights-pick`, `--weights-place` (pick and place: 7 values, or 9 with a weight for x and one for y of the box position and of the box direction) | the variant's; Arriving: trajectory positions 1, directions 1.5, velocity 0 |
 | Transitions: by cost | `--box-enter-pick`, `--box-enter-place`, `--box-leave-pick`, `--box-leave-place` | 1.5, 1.5, 2.0, 2.0 (2.5, 2.5, 4.0, 4.0 until v4.0.1) |
@@ -109,7 +158,8 @@ the page's on the command line: `--palm-force 40 --shoulder-open 0.4 --box-ahead
 | Transitions: by distance, for a pick and for a put-down (0: by the cost only) | `--force-engage-radius`, `--place-engage-radius` | 0.6 m (1.1 m until v4.0.1), the variant's 0.4 m |
 | The distance rules' constants of the page's controller, not on its panel | `--engage-radius`, `--reapproach-time` | 3 m, 1 s |
 | Pick motion: adjust to the height under the box, to the box size | `--pick-height`, `--pick-size` | `on`, `off` |
-| Pick motion: the box solved for, the box at rest, the palms, the grip | `--pick-box`, `--pick-forward`, `--pick-left`, `--pick-up`, `--pick-yaw`, `--pick-palms`, `--pick-grip-keep` | `data`, 0, 0, 0, 0, `0,0.06,0,0.06` (the page: `0,0,0,0`), `off` |
+| Pick motion: the box solved for, the box at rest, the palms, the grip | `--pick-box`, `--pick-forward`, `--pick-left`, `--pick-up`, `--pick-yaw`, `--pick-palms`, `--pick-grip-keep` | `data`, 0, 0, 0, 0, `0,0,0,0`, `off` |
+| Pick motion: the palms by the height (both palms this far up their side faces for a box on the floor, less in a straight line the higher it stands, as the data from the second height on) | `--palm-up-floor` (0 to 0.1 m), `--palm-up-zero-at` (0.1 to 0.6 m) | the variant's: 0.06 m and 0.4 m, `sbplace` 0 (off) |
 | Pick motion: the put down has its own box at rest and palms | `--place-edit` (`pick`: the pick's, or `own`), `--place-edit-forward`, `--place-edit-left`, `--place-edit-up`, `--place-edit-yaw`, `--place-edit-palms`, `--place-edit-grip-keep` | `pick`, 0, 0, 0, 0, `0,0,0,0`, `off` |
 
 The page's Transitions tab (lmm-g1-box v3.6.1) has one threshold for a pick and one for a place, so `--box-enter`,
@@ -159,8 +209,13 @@ The page knows its tables. The driver has the box reports and the map:
   the box sessions' default since 2026-11-16).
 
 With `--pick-height on`, the pick and the put-down are solved for that height on a thread (`pick_worker.py`), and the
-motion solved before plays until a solve is done. UI 3's *Pick motion* card (the deploy repo) shows what plays, its
-numbers, the solve's state and its clip, and sets the flags above.
+motion solved before plays until a solve is done. The heights 0 to 50 cm every 5 cm are solved ahead in the
+variant's data, with the palm shifts its palms by the height gives (`pick_heights.*`: 11 heights in `sbplace`, 11
+heights times 9 shifts in `sbplace-ahead5-palmup6`), and take no solve: a box on the floor plays from the first frame
+of the driver. Any other height, another box size or a manual edit is solved when it comes up. UI 3's *Pick motion*
+card (the deploy repo) shows what plays, its numbers, the solve's state and its clip, and sets the flags above. With
+Learned Motion Matching nothing is solved: the Decompressor of the Box controller takes the height and the palm
+shift.
 
 ## What differs from the page
 
@@ -217,21 +272,68 @@ The page simulates the robot. Here the robot is measured, a little late and with
 ## Parity with the page
 
 ```bash
-node tools/page_parity/js_trace.mjs ~/Projects/lmm-g1-box /tmp/js.jsonl --states /tmp/states.jsonl
-python tools/page_parity/check_parity.py /tmp/js.jsonl --forced /tmp/states.jsonl
-node tools/page_parity/js_match_cases.mjs ~/Projects/lmm-g1-box /tmp/cases.json
-python tools/page_parity/check_parity.py /tmp/cases.json --cases
-node tools/page_parity/js_pickmotion.mjs ~/Projects/lmm-g1-box /tmp/pickmotion
-python tools/page_parity/check_pickmotion.py /tmp/pickmotion
+V=sbplace-ahead5-palmup6      # or sbplace
+B=mm                          # or lmm, lmm-one
+node tools/page_parity/js_trace.mjs ~/Projects/lmm-g1-box /tmp/js.jsonl --states /tmp/states.jsonl --variant $V --backend $B
+python tools/page_parity/check_parity.py /tmp/js.jsonl --forced /tmp/states.jsonl --variant $V --backend $B
+python tools/page_parity/check_parity.py /tmp/js.jsonl --variant $V --backend $B
+node tools/page_parity/js_match_cases.mjs ~/Projects/lmm-g1-box /tmp/cases.json --variant $V
+python tools/page_parity/check_parity.py /tmp/cases.json --cases --variant $V
+node tools/page_parity/js_pickmotion.mjs ~/Projects/lmm-g1-box /tmp/pickmotion --variant $V
+python tools/page_parity/check_pickmotion.py /tmp/pickmotion --variant $V
 ```
 
 The forced check loads the page's whole state before each frame of the page's scripted sequence, steps once and
-compares the state after it. A free run follows the page until rounding decides a near tie in the search, and from
-there it takes another path of the same controller. In one test the costs were 4.1112789 and 4.1112797 at frame 484.
+compares the state after it. A free run (the third line) follows the page until rounding decides a near tie in the
+search, and from there it takes another path of the same controller. In one test the costs were 4.1112789 and
+4.1112797 at frame 484. With `--backend mm` both sides solve the pick of box C from the table with the whole-body
+IK. `--baked` on both sides takes the rows the variant has solved ahead, as the page does. The checks evaluate the
+networks with the page's sums (`NNet.evaluate`), not with the driver's default `--net-sums fast`.
 
-All checks pass against lmm-g1-box `v4.2.3` (`9c45ac7`, 2026-11-20), as they did against `v4.2.2` (`3d599cf`), `v4.2.1`
-(`121379f`), `v4.2` (`b2a0a84`), `v4.0.1` (`114dcef`) and `v4.0` (`51f3eae`) and the first two against `v3.0`. What each
-release changed for this port:
+All checks pass against lmm-g1-box `v5.0` (`3bce03f`, 2026-11-27), for both data variants and the three backends, as
+they did against `v4.2.3` (`9c45ac7`), `v4.2.2` (`3d599cf`), `v4.2.1` (`121379f`), `v4.2` (`b2a0a84`), `v4.0.1`
+(`114dcef`) and `v4.0` (`51f3eae`) and the first two against `v3.0`. The numbers against `v5.0` (2026-11-27):
+
+| variant | backend | frames | forced check: discrete differences ↓ | forced check: largest gap ↓ | free run follows the page for |
+|---|---|---|---|---|---|
+| `sbplace-ahead5-palmup6` | `mm`, the picks solved here | 5,106 | 0 | below 1.1e-13 | all frames |
+| `sbplace-ahead5-palmup6` | `mm`, the picks solved ahead | 5,029 | 0 | below 1.1e-13 | all frames |
+| `sbplace-ahead5-palmup6` | `lmm` | 4,959 | 0 | below 1.1e-13 | all frames |
+| `sbplace-ahead5-palmup6` | `lmm-one` | 4,981 | 0 | below 1.1e-13 | 451 frames |
+| `sbplace` | `mm`, the picks solved here | 4,966 | 0 | below 1.1e-13 | all frames |
+| `sbplace` | `mm`, the picks solved ahead | 4,959 | 0 | below 1.1e-13 | all frames |
+| `sbplace` | `lmm` | 4,954 | 0 | below 1.1e-13 | all frames |
+| `sbplace` | `lmm-one` | 4,905 | 0 | below 1.1e-13 | all frames |
+
+Every row passes, so no value is bold. 1.1e-13 is the largest gap of the eight forced checks. The free run of
+`sbplace-ahead5-palmup6` with `lmm-one` leaves the page at frame 451 and its forced check passes: a difference in
+the last bits of a library function between node and Python grows over the Stepper's steps there until a rule of the
+controller decides the other way. A free run that follows the page agrees with it to the 6 or 7 digits the trace is
+written with.
+
+- `--cases`: 5,408 searches for each variant, the costs within 5.8e-13.
+- The pick motion: 18 cases for each variant, with the palms by the height, a palm shift past the face's edge and
+  the manual edit added to it. The joints agree within 1.1e-13 and their velocities within 7.5e-9. The rows a
+  variant has solved ahead are read as the page reads them (no discrete difference), and those the check solves
+  again with this port's whole-body IK agree with them within 7.5e-9 (13 of the 198 clips of
+  `sbplace-ahead5-palmup6`, 20 of the 22 of `sbplace`).
+
+What each release changed for this port:
+
+- `v5.0` brought Learned Motion Matching for both data variants in two forms: a set of networks for the Box
+  controller of a variant beside the Locomotion set of `v4.3` (`lmm`), and one set for both controllers (`lmm-one`).
+  The Decompressor of the Box controller takes the height the box stands at and the palm shift, and gives the lift of
+  the pelvis as one more output, so the networks take a box from a table. `mm_g1/lmm.py` and `mm_g1/nnet.py` are new,
+  and `mm_g1/controller.py` has the page's branches for a backend with no frames (`set_backend`, the clock to the
+  grasp or the release and the labels of the playing frame as Decompressor outputs).
+- `v4.5.1` brought the second data variant, `sbplace-ahead5-palmup6`, as the page's default: the settings found on
+  the real robot (the box 5 cm farther than in the data, the shoulders open 0.6 rad, the palms by the height). It has
+  the frames and the databases of `sbplace` and its own `config.json`. Both variants got their picks solved ahead
+  (`pick_heights.*`, `PickMotion.use_baked`), a put down keeps the palm shift its box was picked up with, and the
+  table of the scripted sequence is 0.4 m high (0.5 before).
+- `v4.3` brought Learned Motion Matching back to the page, with the Locomotion set this port loads from
+  `data/emm_loco/nets/`, and the scripted sequence without tables (`--no-tables` in the two trace tools).
+- `v4.2.4` changed the page's recorded runs only.
 
 - `v4.2.3` brought two settings and changed no default, so the robot moves as with `v4.2.2`. The Pick up and the Put
   down query can take a weight for x and one for y of the box position and of the box direction, in the robot's root
@@ -263,8 +365,8 @@ release changed for this port:
   networks' latent size, is gone).
 - `v4.0.1` changed only the controller's defaults (the enter and leave thresholds and the pick's engage radius).
 
-The numbers against `v4.2.3`, the same as against `v4.2.2` (with the turn speed limit the sequence is 43 frames longer
-than `v4.2.1`'s, 4,923 frames then):
+The numbers against `v4.2.3`, kept as they were written then, the same as against `v4.2.2` (with the turn speed limit
+the sequence is 43 frames longer than `v4.2.1`'s, 4,923 frames then):
 
 - The forced check: 4,966 frames, no discrete difference, the largest gap 5.3e-14 (the feet). The sequence
   plays *Stepping to the box* for 292 frames and *Bending down* for 594, and one pick and one put-down are cancelled
@@ -297,6 +399,13 @@ tables): picking the box up and putting it down in front worked on the first try
 reliable: one run lifted it on the first regrasp, one on the second, four on the third to fifth crouch, and one not in
 300 s. The regrasp bends down 0.5 to 0.9 m from the box, and the hands reach it from about 0.5 m. One run of each
 scenario (pick9, shift7) ran the port of `1721681`, the others the port of `a41bd3f`. Untested on the robot.
+
+With lmm-g1-box v5.0's six controllers (2026-11-27, `README_BOX_SIM.md` *Results*), the floor pick with a 3 s carry and
+the put-down, palm force 40 N: `mm` and `lmm` put the box down in 4 of 4 runs each, two runs a variant. `lmm-one` with
+`sbplace` put it down in 4 of 4, and the robot fell once after the release. `lmm-one` with `sbplace-ahead5-palmup6` put
+it down in 0 of 3 (two at 40 N, one at 10 N): in two the robot stood in the arrive state of Locomotion 0.48 to 0.53 m
+from the marker, outside the 0.4 m of `--place-engage-radius`, and the Box controller did not take the put-down over.
+With `--place-engage-radius 0.55` it put the box down in 3 of 3. Not run on the robot with the networks.
 
 With lmm-g1-box v4.2.1 (2026-11-18, `README_BOX_SIM.md` *Results*): with empty hands the robot's torso stood 10 deg back
 after POSE started with the data before (on `turn_in_place`) and stands 4 deg forward with v4.2.1's (on

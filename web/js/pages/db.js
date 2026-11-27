@@ -384,10 +384,14 @@ function renderMatching() {
     : (m.groups[mtKind] || []).map((g, i) => ({ label: FEATURES[g] || g, value: (m.weights[mtKind] || [])[i] }));
   $('mt-weights').innerHTML = rows.map((r, i) => `<tr><td>${esc(r.label)}</td><td>${r.value ?? ''}</td>` +
     `<td class="share">${last && last.wcost ? last.wcost[i].toFixed(3) : ''}</td>` +
-    `<td class="share">${last ? `${Math.round(100 * last.share[i])}%` : ''}</td></tr>`).join('');
+    `<td class="share">${last && last.share.length ? `${Math.round(100 * last.share[i])}%` : ''}</td></tr>`).join('');
   const box = mtKind === 'pick' || mtKind === 'place';
   const th = box ? `. Enter below ${actValue(m.enter, mtKind)}, leave above ${actValue(m.leave, mtKind)}` : '';
-  $('mt-last').innerHTML = last ? `Last match: cost ${last.cost.toFixed(2)}, ${clipText(last.clip)}${th}.` : 'No search of this query yet.';
+  // Learned Motion Matching (the driver's --backend lmm | lmm-one): the Projector gives features, not a frame
+  $('mt-last').innerHTML = !last ? 'No search of this query yet.'
+    : last.g === null ? `Last projection: ${last.cost === null ? 'no cost' : `cost ${last.cost.toFixed(2)}`}${th}. The driver runs Learned Motion Matching: its ` +
+      'Projector gives the features nearest the query, so there is no frame of these databases to show.'
+      : `Last match: cost ${last.cost.toFixed(2)}, ${clipText(last.clip)}${th}.`;
   $('mt-sides').textContent = box && m.side_costs.length
     ? `The box sides of the last search cost ${m.side_costs.map((c) => (c === null ? 'blocked' : c.toFixed(2))).join(', ')}.` : '';
 }

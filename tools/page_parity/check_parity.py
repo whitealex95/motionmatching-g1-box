@@ -1,4 +1,5 @@
-"""Compares mm_g1 with lmm-g1-box's page on the page's scripted sequence (kinematic, sbplace, Locomotion 'emmboth').
+"""Compares mm_g1 with lmm-g1-box's page on the page's scripted sequence (kinematic, a data variant, Locomotion
+'emmboth'), with the exact search or with the page's networks of Learned Motion Matching.
 
     node tools/page_parity/js_trace.mjs ~/Projects/lmm-g1-box /tmp/js.jsonl --states /tmp/states.jsonl
     python tools/page_parity/check_parity.py /tmp/js.jsonl                      # free run, frame by frame
@@ -11,6 +12,8 @@ A free run follows the page bit for bit only until V8's sin, exp or atan2 rounds
 itself, with a lateral offset of zero up to rounding. --forced loads the page's whole state before every frame,
 steps once and compares with the page's state after it, so every frame is checked from the same state.
 
+--variant NAME, --backend mm|lmm|lmm-one, --baked, --no-tables: as js_trace.mjs made the trace. The networks are
+evaluated as the page does it, each sum rounded to float32 after every term (mm_g1/nnet.py).
 --foot-land M: the foot lock's land height of a trace made with js_trace.mjs --foot-land M.
 --w-pick W, --w-place W: the weights of the Pick up and the Put down query of a trace made with js_trace.mjs's same
 options, for the check of a weight for x and one for y of the box position and direction (9 values)."""
@@ -19,21 +22,24 @@ import copy
 import json
 import math
 import os
+import re
 import sys
 import time
 
 import numpy as np
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..'))
-from mm_g1.database import Pose  # noqa: E402
+from mm_g1.database import DEFAULT_VARIANT, VARIANTS, Pose  # noqa: E402
 from mm_g1.mathq import qyaw  # noqa: E402
-from mm_g1.sim import Sim  # noqa: E402
+from mm_g1.pickmotion import PickMotion  # noqa: E402
+from mm_g1.sim import BACKENDS, Sim  # noqa: E402
 
 
 def frame_state(sim, k):
     c, b, P, w = sim.controller, sim.controller.backend, sim.controller.pose, sim.world
-    return {'k': k, 'step': sim.scenario['index'], 'mode': c.mode, 'tag': c.boxTag, 'db': b.active, 'frame': int(b.frame),
-            'row': int(b.db[b.active].idx[b.frame]), 'root': P.rootPos, 'yaw': qyaw(P.rootRot), 'hip': P.hipPos,
+    lmm = b.kind == 'lmm'
+    return {'k': k, 'step': sim.scenario['index'], 'mode': c.mode, 'tag': c.boxTag, 'db': b.active,
+            'frame': None if lmm else int(b.frame), 'row': None if lmm else int(b.db[b.active].idx[b.frame]), 'root': P.rootPos, 'yaw': qyaw(P.rootRot), 'hip': P.hipPos,
             'held': P.held, 'joints': sim.render_joints, 'holding': w.holding_id, 'pick': w.pick_id,
             'boxes': [[x['id'], x['pos'][0], x['pos'][1], x['yaw']] for x in w.boxes],
             'place': [*w.place_target['pos'], w.place_target['yaw']] if w.place_target else None,
@@ -52,6 +58,7 @@ def num(v):
     return math.inf if v == 'inf' else v
 
 
+POSE_EXTRA = re.compile(r'^\.c\.(curr|pose)\.(lift|clock|flags)\b')
 C_KEYS = ('mode', 'boxTag', 'holding', 'sim', 'desiredRot', 'desiredVel', 'searchTimer', 'forceSearch', 'risesFrom', 'riseWalkIn',
           'commit', 'target', 'navSide', 'stance', 'boxCost', 'calledOff', 'engaged', 'reapproach', 'leaveBox', 'missed',
           'walkIn', 'navigating', 'arriving', 'trajectory', 'curr', 'pose', 'off', 'tsrc', 'tdst', 'events', 'semantics',
@@ -68,7 +75,12 @@ def load_state(sim, S):
         elif k in ('boxCost', 'searchAt'):
             v = num(v) if v is not None else -math.inf
         setattr(c, k, copy.deepcopy(v))
-    b.set_state((S['b']['active'], S['b']['frame'], S['b']['frac'], S['b']['loco']))
+    B = S['b']
+    if b.kind == 'lmm':
+        b.set_state((B['active'], np.asarray(B['features'], np.float32), np.asarray(B['latent'], np.float32), B['flags'],
+                     B['lift'], B['afterFrames'], B['scene']))
+    else:
+        b.set_state((B['active'], B['frame'], B['frac'], B['loco']))
     W = S['w']
     w.boxes = copy.deepcopy(W['boxes'])
     w.tables = copy.deepcopy(W['tables'])
@@ -80,6 +92,7 @@ def load_state(sim, S):
     sim.grip, sim.parked, sim.held_pose = copy.deepcopy(s['grip']), copy.deepcopy(s['parked']), copy.deepcopy(s['heldPose'])
     sim.render_joints = None if s['renderJoints'] is None else np.asarray(s['renderJoints'])
     sim.supports = dict(s['supports'])
+    sim.palms = dict(s['palms'])
     feet = copy.deepcopy(S['f']['feet'])
     for f in feet:
         f.setdefault('final', None)
@@ -108,15 +121,30 @@ def flat(prefix, v, out):
 def py_state(sim):
     c, b, w = sim.controller, sim.controller.backend, sim.world
     S = {'c': {k: getattr(c, k) for k in C_KEYS},
-         'b': {'active': b.active, 'frame': int(b.frame), 'frac': b.frac, 'loco': b.loco},
+         'b': ({'active': b.active, 'features': b.features, 'latent': b.latent, 'flags': b.flags, 'lift': b.lift,
+                'afterFrames': b.afterFrames, 'scene': b.scene} if b.kind == 'lmm'
+               else {'active': b.active, 'frame': int(b.frame), 'frac': b.frac, 'loco': b.loco}),
          'w': {'boxes': w.boxes, 'tables': w.tables, 'nextId': w.next_id, 'pickId': w.pick_id, 'holdingId': w.holding_id,
                'placeTarget': w.place_target, 'regrasp': w.regrasp},
          's': {'scenario': sim.scenario, 'simTime': sim.sim_time, 'stats': sim.stats, 'forceSearch': sim.force_search,
                'grip': sim.grip, 'parked': sim.parked, 'heldPose': sim.held_pose, 'renderJoints': sim.render_joints,
-               'supports': sim.supports},
+               'supports': sim.supports, 'palms': sim.palms},
          'f': {'feet': [{k: v for k, v in f.items() if not (k == 'final' and v is None)} for f in sim.foot_lock.feet],
                'skate': sim.foot_lock.skate, 'waits': sim.foot_lock.waits}}
     return flat('', S, {})
+
+
+def build(a):
+    sim = Sim.build(loco='emmboth', variant=a.variant, backend=a.backend)
+    if a.baked and a.backend == 'mm':
+        pm = PickMotion(sim.cfg, sim.mm, None, None)
+        if not pm.load_baked(sim.mm.folder):
+            raise SystemExit(f'{sim.mm.folder} has no pick and place solved ahead')
+        sim.pick_motion = pm
+    sim.tables = not a.no_tables
+    setup(sim, a)
+    sim.box_size = [sim.cfg['data_box_size'][1], sim.cfg['data_box_size'][1], sim.cfg['data_box_size'][2]]
+    return sim
 
 
 def setup(sim, a):
@@ -129,9 +157,7 @@ def setup(sim, a):
 
 
 def forced(states_path, tol, a):
-    sim = Sim.build(loco='emmboth')
-    setup(sim, a)
-    sim.box_size = [sim.cfg['data_box_size'][1], sim.cfg['data_box_size'][1], sim.cfg['data_box_size'][2]]
+    sim = build(a)
     sim.start_scripted()
     with open(states_path) as f:
         states = [json.loads(l) for l in f]
@@ -142,6 +168,9 @@ def forced(states_path, tol, a):
         got, want = py_state(sim), flat('', states[k + 1], {})
         for key in sorted(set(got) | set(want)):
             a, b = got.get(key, '<missing>'), want.get(key, '<missing>')
+            # What the Decompressor gives beside a pose is on the page's pose only where it was decoded.
+            if '<missing>' in (a, b) and POSE_EXTRA.search(key):
+                continue
             if isinstance(a, bool) or isinstance(b, bool) or not isinstance(a, (int, float)) or not isinstance(b, (int, float)):
                 if a != b and not (a is None and b == '<missing>') and not (b is None and a == '<missing>'):
                     discrete.append((k, key, a, b))
@@ -167,9 +196,9 @@ def forced(states_path, tol, a):
     return 0 if ok else 1
 
 
-def cases(path, tol):
+def cases(path, tol, a):
     J = json.load(open(path))
-    sim = Sim.build(loco='emmboth')
+    sim = Sim.build(loco='emmboth', variant=a.variant)
     c, b = sim.controller, sim.controller.backend
     tables = (('sceneBotPre', b.scenebot_pre('box')), ('beforeEvent', b.before_event_mask('box')),
               ('walkOnStep', b.walk_on('box', 'step')), ('walkOnStart', b.walk_on('box', 'start')),
@@ -210,17 +239,20 @@ def main():
     ap.add_argument('--foot-land', type=float, default=None, help="m: the foot lock's land height the trace was made with")
     ap.add_argument('--w-pick', help='the Pick up weights the trace was made with, comma separated')
     ap.add_argument('--w-place', help='the Put down weights the trace was made with, comma separated')
+    ap.add_argument('--variant', default=DEFAULT_VARIANT, choices=list(VARIANTS))
+    ap.add_argument('--backend', default='mm', choices=BACKENDS)
+    ap.add_argument('--baked', action='store_true', help="the variant's pick and place solved ahead, with its palms by the height")
+    ap.add_argument('--no-tables', action='store_true')
+    ap.add_argument('--forced-tol', type=float, default=1e-9, help='the tolerance of --forced')
     a = ap.parse_args()
     if a.cases:
-        return cases(a.trace, 1e-9)
+        return cases(a.trace, 1e-9, a)
     if a.forced:
-        return forced(a.forced, 1e-9, a)
+        return forced(a.forced, a.forced_tol, a)
     js = [json.loads(l) for l in open(a.trace)]
     t0 = time.time()
-    sim = Sim.build(loco='emmboth')
-    setup(sim, a)
-    sim.box_size = [sim.cfg['data_box_size'][1], sim.cfg['data_box_size'][1], sim.cfg['data_box_size'][2]]
-    print(f'loaded in {time.time() - t0:.1f} s')
+    sim = build(a)
+    print(f'{a.variant}, {a.backend}: loaded in {time.time() - t0:.1f} s')
     sim.start_scripted()
     t0 = time.time()
     worst = {'root': 0.0, 'hip': 0.0, 'joints': 0.0, 'yaw': 0.0}

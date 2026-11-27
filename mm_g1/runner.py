@@ -135,7 +135,7 @@ class StreamRunner:
         k.open = c.mode == 'box' and w.holding_id is None and (self.open_from == 'take' or c.past_last_step())
         k.ghost_box = None if hp is None or w.holding_id is None else np.asarray([*hp['pos'], *hp['rot']], float)
         b = c.backend
-        g = None if b.active is None else int(b.db[b.active].idx[b.frame])
+        g = None if b.kind == 'lmm' or b.active is None else int(b.db[b.active].idx[b.frame])
         k.tag = dict(s.check_tag(), step=c.box_phase() or c.mode, semantics=c.semantics, g=g, engaged=c.engagedBy,
                      status=c.status())
         k.corr = list(self.corr)

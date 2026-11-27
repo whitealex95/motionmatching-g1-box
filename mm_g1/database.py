@@ -14,7 +14,11 @@ from .mathq import add, qfrom_yaw, qmul, qmul_vec, qnorm, qslerp_shortest_approx
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 DATA = os.path.join(os.path.dirname(HERE), 'data')
-VARIANT_DIR = os.path.join(DATA, 'sbplace')
+# The data variants of the page (its variants.js), by their folder here: the folder of the frames and of the three
+# databases, which the two share. A variant's own folder has its config.json, its pick and place solved ahead
+# (pick_heights) and its networks of Learned Motion Matching (nets, nets_one).
+VARIANTS = {'sbplace-ahead5-palmup6': 'sbplace', 'sbplace': 'sbplace'}
+DEFAULT_VARIANT = 'sbplace-ahead5-palmup6'
 EMM_LOCO_DIR = os.path.join(DATA, 'emm_loco')
 EMM_CARRY_DIR = os.path.join(DATA, 'emm_carry')
 ROBOT_JSON = os.path.join(DATA, 'robot.json')
@@ -261,6 +265,13 @@ class Extra:
         self.first = first
 
 
+def variant_dirs(name):
+    """{data, frames}: the folder of a variant's config.json and that of its frames and databases."""
+    if name not in VARIANTS:
+        raise ValueError(f'data variant {name}: one of {", ".join(VARIANTS)}')
+    return {'data': os.path.join(DATA, name), 'frames': os.path.join(DATA, VARIANTS[name])}
+
+
 def loco_parts(name):
     return ('emm' if name in ('emm', 'emmboth') else 'nsm', 'emm' if name in ('emmcarry', 'emmboth') else 'nsm')
 
@@ -270,8 +281,12 @@ class MMBackend:
 
     kind = 'mm'
 
-    def __init__(self, cfg=None, folder=VARIANT_DIR, loco='emmboth', emm_dir=EMM_LOCO_DIR, carry_dir=EMM_CARRY_DIR):
-        self.cfg = cfg or read_json(os.path.join(folder, 'config.json'))
+    def __init__(self, cfg=None, variant=DEFAULT_VARIANT, loco='emmboth', emm_dir=EMM_LOCO_DIR, carry_dir=EMM_CARRY_DIR):
+        dirs = variant_dirs(variant)
+        self.variant = variant
+        self.folder = dirs['data']
+        folder = dirs['frames']
+        self.cfg = cfg or read_json(os.path.join(self.folder, 'config.json'))
         cfg = self.cfg
         self.width = cfg['pose_width']
         self.L = cfg['pose_layout']
@@ -799,8 +814,9 @@ class MMBackend:
 
 
 class Pose:
+    # flags, clock, lift: what the Decompressor of Learned Motion Matching gives next to a pose (mm_g1/lmm.py).
     __slots__ = ('rootPos', 'rootRot', 'rootVel', 'rootAng', 'hipPos', 'hipRot', 'hipVel', 'hipAng',
-                 'joints', 'jointVel', 'contacts', 'held', 'boxPos', 'boxRot')
+                 'joints', 'jointVel', 'contacts', 'held', 'boxPos', 'boxRot', 'flags', 'clock', 'lift')
 
     def __init__(self):
         self.rootPos, self.rootRot, self.rootVel, self.rootAng = [0.0, 0.0, 0.0], [1.0, 0.0, 0.0, 0.0], [0.0, 0.0, 0.0], [0.0, 0.0, 0.0]
@@ -808,10 +824,11 @@ class Pose:
         self.joints, self.jointVel = np.zeros(NDOF), np.zeros(NDOF)
         self.contacts, self.held = [True, True], 0.0
         self.boxPos, self.boxRot = [0.3, 0.0, 0.7], [1.0, 0.0, 0.0, 0.0]
+        self.flags, self.clock, self.lift = None, None, 0.0
 
     def copy(self):
         p = Pose.__new__(Pose)
         for k in Pose.__slots__:
             v = getattr(self, k)
-            setattr(p, k, v.copy() if isinstance(v, (list, np.ndarray)) else v)
+            setattr(p, k, v.copy() if isinstance(v, (list, np.ndarray, dict)) else v)
         return p

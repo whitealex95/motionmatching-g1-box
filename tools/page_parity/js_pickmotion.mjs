@@ -1,8 +1,13 @@
-// The page's own web/js/mm/pickmotion.js run in node on the default variant, for a few boxes and table heights. It
+// The page's own web/js/mm/pickmotion.js run in node on a data variant, for a few boxes and table heights. It
 // writes the solved rows of the Animation Database (float32, one file per case) and the info of each solve.
 // check_pickmotion.py runs mm_g1/pickmotion.py on the same cases and compares.
 //
-// Run: node tools/page_parity/js_pickmotion.mjs <lmm-g1-box checkout> <out dir>
+// The variant's pick and place solved ahead (pick_heights) are loaded as the page loads them, so a case at one of
+// their heights with the palms of the variant's rule takes those rows. A case with solve: true is solved all the
+// same, which checks the solve at such a height.
+//
+// Run: node tools/page_parity/js_pickmotion.mjs <lmm-g1-box checkout> <out dir> [--variant NAME]
+// NAME: the variant's folder in this repo's data/ (sbplace-ahead5-palmup6, the default, or sbplace).
 
 import fs from 'node:fs';
 import path from 'node:path';
@@ -18,12 +23,18 @@ const { VARIANTS, DEFAULT_VARIANT } = await webImport('js/mm/variants.js');
 const { BodyModel } = await webImport('js/edit/bodyik.js');
 const { PickMotion, MANUAL, ownManual } = await webImport('js/mm/pickmotion.js');
 
-const V = VARIANTS[DEFAULT_VARIANT];
+const vi = process.argv.indexOf('--variant');
+const folderOf = (k) => k.replace('holosoma-v3-box338x335x360-apv5-good2-', '').replace('-angle60', '');
+const variant = vi > 0 ? Object.keys(VARIANTS).find((k) => folderOf(k) === process.argv[vi + 1]) : DEFAULT_VARIANT;
+if (!variant) throw new Error(`--variant: one of ${Object.keys(VARIANTS).map(folderOf).join(', ')}`);
+const V = VARIANTS[variant];
 const cfg = await (await fetch(`${V.data}/config.json`)).json();
-const backend = new MMBackend(cfg, await loadMMData(V.data, cfg, V.shared));
+const backend = new MMBackend(cfg, await loadMMData(V.data, cfg, V.shared, V.box));
 const P = await loadPhysics();
 const model = new BodyModel(P.mj, P.xml, P.meta);
 const pm = new PickMotion(cfg, backend, model);
+pm.useBaked(await (await fetch(`${V.data}/pick_heights.json`)).json(), await (await fetch(`${V.data}/pick_heights.bin`)).arrayBuffer());
+const BAKED = pm.baked;
 
 const DATA_BOX = cfg.box_size.slice();
 const SIZE = [0.30, 0.38, 0.30];
@@ -31,8 +42,20 @@ const SIZE = [0.30, 0.38, 0.30];
 const TALL = [12, 14, 20].map((v) => +(v * 0.0254).toFixed(4));
 const CASES = [
   { name: 'floor', autoHeight: true, autoSize: false, support: 0, box: DATA_BOX },
-  { name: 'support0.3', autoHeight: true, autoSize: false, support: 0.3, box: DATA_BOX },
-  { name: 'support0.5', autoHeight: true, autoSize: false, support: 0.5, box: DATA_BOX },
+  { name: 'support0.3', autoHeight: true, autoSize: false, support: 0.3, box: DATA_BOX, solve: true },
+  { name: 'support0.5', autoHeight: true, autoSize: false, support: 0.5, box: DATA_BOX, solve: true },
+  // Solved ahead in the variant's data: a height of pick_heights with the palms of the variant's rule or with none.
+  { name: 'ahead 0.3', autoHeight: true, autoSize: false, support: 0.3, box: DATA_BOX },
+  { name: 'ahead floor, palms 6 cm', autoHeight: true, autoSize: false, support: 0, box: DATA_BOX, palms: { pick: 0.06, place: 0.06 } },
+  // Palms by the height (lmm-g1-box v4.5.1), solved: on the floor, on a low support with another shift for the put
+  // down, added to a manual shift, and past the top of the side face, where the shift stops.
+  { name: 'palms 6 cm, floor', autoHeight: true, autoSize: false, support: 0, box: DATA_BOX, palms: { pick: 0.06, place: 0.06 }, solve: true },
+  { name: 'palms 4.5 and 2 cm, 0.13 m', autoHeight: true, autoSize: false, supports: { pick: 0.1, place: 0.13 }, box: DATA_BOX,
+    palms: { pick: 0.045, place: 0.02 } },
+  { name: 'palms 6 cm + manual', autoHeight: true, autoSize: false, support: 0.07, box: DATA_BOX, palms: { pick: 0.06, place: 0.06 },
+    manual: { grasp: [[0.02, 0.01], [-0.01, 0.02]] } },
+  { name: 'palms past the face', autoHeight: true, autoSize: false, support: 0, box: DATA_BOX, palms: { pick: 0.06, place: 0.06 },
+    manual: { grasp: [[0, 0.14], [0, 0.14]] } },
   { name: 'support0.7', autoHeight: true, autoSize: false, support: 0.7, box: DATA_BOX },
   { name: 'size30x38x30', autoHeight: true, autoSize: true, support: 0, box: SIZE },
   { name: 'size30x38x30+0.5', autoHeight: true, autoSize: true, support: 0.5, box: SIZE },
@@ -70,7 +93,7 @@ fs.writeFileSync(path.join(out, 'data.bin'), dataBin);
 const liftRows = clips.flatMap((c) => [c.start, c.start + 40, c.start + Math.max(0, c.attach), c.stop - 1].filter((g) => g >= c.start && g < c.stop));
 
 const slim = (r) => (r === null ? null : {
-  failed: r.failed ?? null, pelvisMin: r.pelvisMin, basePelvisMin: r.basePelvisMin,
+  baked: !!r.baked, failed: r.failed ?? null, pelvisMin: r.pelvisMin, basePelvisMin: r.basePelvisMin,
   palmMiss: r.palmMiss ?? null, offset: r.offset, ms: r.ms, clipRow: r.clip.row,
   edit: { forward: r.edit.forward, left: r.edit.left, up: r.edit.up, yaw: r.edit.yaw, box: r.edit.box, alignBox: r.edit.alignBox, fitBox: r.edit.fitBox, gripKeep: r.edit.grip.keep },
   solved: r.solved === null ? null : {
@@ -91,8 +114,9 @@ for (const [i, cs] of CASES.entries()) {
   pm.cache.clear();
   pm.applied = { pick: '', place: '' };
   pm.solveMs = 0;
-  const supports = cs.supports ?? { pick: cs.support, place: cs.support };
-  const changed = pm.sync(supports, cs.box, cs.bend ?? null);
+  pm.baked = cs.solve ? new Map() : BAKED;
+  const supports = cs.supports ?? { pick: cs.support, place: cs.support }, palms = cs.palms ?? { pick: 0, place: 0 };
+  const changed = pm.sync(supports, cs.box, cs.bend ?? null, palms);
   const shown = Object.fromEntries(['pick', 'place'].map((k) => { const i = pm.shown(k); return [k, { borrowed: i.borrowed, offset: i.offset, up: i.edit.up, forward: i.edit.forward }]; }));
   const ranges = Object.fromEntries(['pick', 'place'].map((as) => [as, [0, 1].map((h) => [0, 1].map((x) => pm.palmRange(h, x, cs.box, as)))]));
   const bin = Buffer.alloc(dataBin.length);
@@ -105,7 +129,8 @@ for (const [i, cs] of CASES.entries()) {
   const file = `case${i}.bin`;
   fs.writeFileSync(path.join(out, file), bin);
   cases.push({
-    ...cs, manual: cs.manual ?? null, manualPlace: cs.manualPlace ?? null, texts: cs.texts ?? null, bend: cs.bend ?? null, supports,
+    ...cs, manual: cs.manual ?? null, manualPlace: cs.manualPlace ?? null, texts: cs.texts ?? null, bend: cs.bend ?? null, supports, palms,
+    solve: !!cs.solve,
     after: { manual: ownManual(pm.manual), manualPlace: pm.manualPlace, texts: pm.manualTexts() }, shown, ranges,
     bin: file, changed, offsets: pm.offsets(), solveMs: pm.solveMs,
     info: { pick: slim(pm.info.pick), place: slim(pm.info.place) },
@@ -116,7 +141,7 @@ for (const [i, cs] of CASES.entries()) {
 pm.restore();
 
 fs.writeFileSync(path.join(out, 'info.json'), JSON.stringify({
-  variant: DEFAULT_VARIANT, node: process.version, mujoco: P.mj.mj_versionString ? P.mj.mj_versionString() : String(P.mj.mj_version()),
+  variant, folder: folderOf(variant), baked: BAKED.size, node: process.version, mujoco: P.mj.mj_versionString ? P.mj.mj_versionString() : String(P.mj.mj_version()),
   width: W, clips, liftRows, cases,
 }, null, 1));
 console.log(`wrote ${out}`);

@@ -19,11 +19,14 @@ serveWebFetch();
 const { Controller, MMBackend, loadMMData, loadLoco } = await webImport('js/mm/controller.js');
 const { VARIANTS, DEFAULT_VARIANT } = await webImport('js/mm/variants.js');
 
-const variant = DEFAULT_VARIANT;
+const vi = process.argv.indexOf('--variant');
+const folderOf = (k) => k.replace('holosoma-v3-box338x335x360-apv5-good2-', '').replace('-angle60', '');
+const variant = vi > 0 ? Object.keys(VARIANTS).find((k) => folderOf(k) === process.argv[vi + 1]) : DEFAULT_VARIANT;
+if (!variant) throw new Error(`--variant: one of ${Object.keys(VARIANTS).map(folderOf).join(', ')}`);
 const DATA = VARIANTS[variant].data;
 const cfg = await (await fetch(`${DATA}/config.json`)).json();
 const robot = await (await fetch('data/robot.json')).json();
-const b = new MMBackend(cfg, await loadMMData(DATA, cfg, VARIANTS[variant].shared));
+const b = new MMBackend(cfg, await loadMMData(DATA, cfg, VARIANTS[variant].shared, VARIANTS[variant].box));
 const c = new Controller(cfg, b, { bodies: robot.bodies });
 await loadLoco('emmboth', cfg, b, cfg.emm_loco.dir, 'data/emm_carry');
 c.setLoco('emmboth');

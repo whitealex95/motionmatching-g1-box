@@ -4,9 +4,17 @@ Databases, the costs and the search stay as they are. Only the rows of the Anima
 change: the pelvis, the joints, the box and their velocities. The root, the contacts and the hold state stay the
 data's.
 
+Palms by the height (palm_up_at, lmm-g1-box v4.5.1): both palms higher on the side faces of a box that stands low, a
+default of the data variant, added to the manual shift. A put down keeps the shift its box was picked up with.
+
 The put down uses the manual edit of the pick up, the default, or its own box at rest and palms (manualPlace). The box
 is one for both. While a bend plays, Sim.sync_pick_motion gives both clips the edit of that bend, so a cancel that goes
 on in the other clip keeps the palms where they are.
+
+The pick and the place of a variant are solved ahead for the heights of its config.json (pick_heights), with the palms
+where the variant's palms by the height puts them and no other edit: the page's tools/bake_pick.mjs writes these rows
+(data/<variant>/pick_heights.json and .bin), and use_baked takes them in place of a solve. Any other height or edit is
+solved when it comes up.
 
 The source of an edit is the clip as the database has it, at 60 fps, from the frame where the walk ends. A place is
 solved as a pick: its rows played backward are a pick, and the solved frames go back in the place's order.
@@ -20,6 +28,7 @@ A worker that solves ahead can hold the lock for prepare() only, and then take i
 """
 import json
 import math
+import os
 import time
 
 import numpy as np
@@ -35,12 +44,43 @@ PICK_MOTION = {'autoHeight': True, 'autoSize': False}
 REST_LIMITS = {'forward': (-15, 25), 'left': (-20, 20), 'up': (0, 70), 'yaw': (-45, 45)}
 REST_KEYS = ('forward', 'left', 'up', 'yaw')
 DEG = 180 / math.pi
-# A support lower than this is the floor. Support heights are rounded to this for the cache.
+# A support lower than this is the floor.
 SUPPORT_MIN = 0.005
 SIZE_TOL = 1e-4
 FACE_MARGIN = 0.02
 
 CLIP = {'pick': 'SceneBotPick', 'place': 'SceneBotPlace'}
+
+
+def _js_round(x):
+    """Math.round of JS."""
+    return math.floor(x + 0.5)
+
+
+def palm_rule(cfg):
+    """Palms by the height: {floor, zeroAt} (m). floor 0: no shift at any height."""
+    pu = cfg.get('palm_up') or {}
+    floor, zero_at = pu.get('floor_m'), pu.get('zero_at_m')
+    return {'floor': 0 if floor is None else floor, 'zeroAt': 0.4 if zero_at is None else zero_at}
+
+
+def palm_up_at(rule, support):
+    """How far up their side faces (m, in steps of 0.1 mm) both palms hold a box that stands `support` m up:
+    rule.floor on the floor, less in a straight line the higher the box stands, and nothing from rule.zeroAt on."""
+    return _js_round(1e4 * rule['floor'] * max(0, 1 - max(0, support) / rule['zeroAt'])) / 1e4
+
+
+def baked_heights(cfg):
+    """The heights (m) a variant's pick and place are solved ahead for."""
+    h = cfg.get('pick_heights')
+    if not h:
+        return []
+    return [_js_round(1e4 * k * h['step_m']) / 1e4 for k in range(_js_round(h['max_m'] / h['step_m']) + 1)]
+
+
+def baked_palms(cfg):
+    """The palm shifts the variant's rule gives at its baked heights."""
+    return sorted({palm_up_at(palm_rule(cfg), s) for s in baked_heights(cfg)})
 
 
 def scene_bot_clips(cfg, box_db):
@@ -182,7 +222,44 @@ class PickMotion:
         self.last = None
         self.shownMemo = {}
         self.solveMs = 0.0
+        self.baked = {}
+        self.ranges = {}
         backend.edits = self
+
+    def baked_edit(self, support, palm_up):
+        """The edit of a pick or a place solved ahead: the box `support` m up, both palms `palm_up` up their faces."""
+        return edit_of({'alignBox': False, 'forward': 0, 'left': 0, 'yaw': 0,
+                        'up': support if support >= SUPPORT_MIN else 0, 'grasp': [[0, palm_up], [0, palm_up]],
+                        'grip': {'keep': False}, 'box': None, 'fitBox': True})
+
+    def use_baked(self, index, rows):
+        """Takes the rows solved ahead (the page's tools/bake_pick.mjs): index is pick_heights.json, rows the float32
+        values of pick_heights.bin, for each entry of the index the rows of each of its clips."""
+        W = self.backend.width
+        if index['width'] != W or index['variant'] != self.cfg['variant']:
+            raise ValueError('pick_heights does not fit this data variant')
+        at = 0
+        for e in index['entries']:
+            for i, c in enumerate(index['clips']):
+                clip = next((x for x in self.clips if x['row'] == c['row']), None)
+                if (not clip or clip['start'] != c['start'] or clip['stop'] != c['stop'] or clip['kind'] != c['kind']):
+                    raise ValueError('pick_heights does not fit the clips of this data variant')
+                n = (c['stop'] - c['start']) * W
+                k = '%d %s' % (clip['row'], self.key(self.baked_edit(e['support_m'], e['palm_up_m'])))
+                self.baked[k] = dict(e['clips'][i], rows=rows[at:at + n].reshape(-1, W))  # (T, W) float32
+                at += n
+        if at != len(rows):
+            raise ValueError('pick_heights.bin has another size than its index')
+
+    def load_baked(self, folder):
+        """use_baked with the files of a variant's folder, where it has them. Returns whether it did."""
+        ij, ib = os.path.join(folder, 'pick_heights.json'), os.path.join(folder, 'pick_heights.bin')
+        if not self.cfg.get('pick_heights') or not os.path.exists(ij) or not os.path.exists(ib):
+            return False
+        with open(ij) as f:
+            index = json.load(f)
+        self.use_baked(index, np.fromfile(ib, dtype='<f4'))
+        return True
 
     @property
     def available(self):
@@ -261,35 +338,58 @@ class PickMotion:
     def palm_range(self, hand, axis, box_size, as_='pick'):
         """The range (m) of a palm's shift on its side face, hand 0 left or 1 right, axis 0 along the face or 1 up it,
         for the box of the pick up or of the put down, as the pick editor limits it."""
+        size = self.size_of(box_size)
+        k = '%s %d %d %s' % (as_, hand, axis, size)
+        if k in self.ranges:
+            return self.ranges[k]
         clip = (next((c for c in self.clips if c['kind'] == as_), None)
                 or next((c for c in self.clips if c['kind'] == 'pick'), None))
         if not clip or not self.model:
             return [-0.1, 0.1]
         S = self.source(clip)
         editor = S['editor']
-        c = editor.context(self.edit(0, box_size, as_))
+        c = editor.context(edit_of({'alignBox': False, 'box': size, 'fitBox': True}))
         p = editor.palm_in_box(c, editor.attach, hand, {'size': 1, 'sym': 1})['p'][2 if axis else 0]
         half = c['half'][2 if axis else 0]
-        return [-half + FACE_MARGIN - p, half - FACE_MARGIN - p]
+        r = [-half + FACE_MARGIN - p, half - FACE_MARGIN - p]
+        self.ranges[k] = r
+        return r
 
-    def edit(self, support, box_size, as_='pick'):
+    def size_of(self, box_size):
+        """The box a motion is solved for: the page's box when the motion follows the box size and it is not the
+        data's, else the box of the manual edit, or None for the data's."""
+        follows = (self.settings['autoSize'] and box_size
+                   and any(abs(v - self.dataBox[i]) > SIZE_TOL for i, v in enumerate(box_size)))
+        size = box_size if follows else self.manual['box']
+        return list(size) if size else None
+
+    def height_of(self, support, as_='pick'):
+        """The height a pick or a place is solved for: what the box stands on, or the manual edit's."""
+        return support if self.settings['autoHeight'] else self.manual_of(as_)['up']
+
+    def edit(self, support, box_size, as_='pick', palm_up=0):
         """The edit for a box resting `support` m above the floor, with the manual edit of the pick up or of the put
-        down (as_)."""
-        s, m = self.settings, self.manual_of(as_)
-        size = box_size if (s['autoSize'] and box_size
-                            and any(abs(v - self.dataBox[i]) > SIZE_TOL for i, v in enumerate(box_size))) \
-            else self.manual['box']
-        up = support if s['autoHeight'] else m['up']
+        down (as_). palm_up (m) more up their side faces for both palms, palms by the height, kept on the face."""
+        m, up = self.manual_of(as_), self.height_of(support, as_)
+        grasp = m['grasp']
+        if palm_up:
+            grasp = []
+            for hand, g in enumerate(m['grasp']):
+                r = self.palm_range(hand, 1, box_size, as_)
+                grasp.append([g[0], min(max(r[1], g[1]), max(r[0], g[1] + palm_up))])
         return edit_of({
             'alignBox': False, 'forward': m['forward'], 'left': m['left'], 'yaw': m['yaw'],
             'up': up if up >= SUPPORT_MIN else 0,
-            'grasp': m['grasp'], 'grip': {'keep': m['gripKeep']}, 'box': list(size) if size else None,
+            'grasp': grasp, 'grip': {'keep': m['gripKeep']}, 'box': self.size_of(box_size),
             'fitBox': True,
         })
 
     def key(self, edit):
-        return json.dumps([edit['forward'], edit['left'], edit['yaw'], _to_fixed3(edit['up']),
-                           edit['grasp'], edit['grip']['keep'], edit['box']])
+        """One text for an edit. Every number as a float, so 0 and 0.0 are one key."""
+        box = edit['box']
+        return json.dumps([float(edit['forward']), float(edit['left']), float(edit['yaw']), _to_fixed3(edit['up']),
+                           [[float(v) for v in g] for g in edit['grasp']], bool(edit['grip']['keep']),
+                           [float(v) for v in box] if box else None])
 
     def solved(self, clip, edit):
         """The solved rows of a clip for an edit, cached. With no edit, no IK model or a failed solve, the data's
@@ -300,6 +400,8 @@ class PickMotion:
         t0 = time.perf_counter()
         if is_no_edit(edit):
             out = self.unedited(clip, edit, None)
+        elif k in self.baked:
+            out = self.from_baked(clip, edit, self.baked[k])
         elif not self.model:
             out = self.unedited(clip, edit, 'the IK model did not load')
         else:
@@ -318,6 +420,12 @@ class PickMotion:
         low = float(np.min(base[:, k]))
         return {'rows': base, 'offset': [0, 0, 0], 'edit': edit, 'solved': None, 'pelvisMin': low,
                 'basePelvisMin': low, 'palmMiss': None, 'failed': failed}
+
+    def from_baked(self, clip, edit, b):
+        """Rows solved ahead, with what a solve gives next to them."""
+        return {'rows': b['rows'], 'offset': b['offset'], 'edit': edit, 'solved': None, 'baked': True,
+                'pelvisMin': b['pelvis_min'], 'basePelvisMin': b['base_pelvis_min'], 'palmMiss': b['palm_miss'],
+                'failed': None}
 
     def solve(self, clip, S, edit):
         src, root, editor, T, step = S['src'], S['root'], S['editor'], S['T'], S['step']
@@ -384,10 +492,11 @@ class PickMotion:
         turn = math.atan2(math.sin(d), math.cos(d))
         return [math.cos(h) * dx + math.sin(h) * dy, -math.sin(h) * dx + math.cos(h) * dy, turn]
 
-    def use(self, kind, support, box_size, as_=None):
+    def use(self, kind, support, box_size, as_=None, palm_up=0):
         """Puts the rows of the edit for a pick or a place in the Animation Database, for a box `support` m up, with
-        the manual edit of as_ (the kind's own without it). Returns whether the rows changed."""
-        edit = self.edit(support, box_size, as_ or kind)
+        the manual edit of as_ (the kind's own without it) and both palms palm_up more up their faces. Returns whether
+        the rows changed."""
+        edit = self.edit(support, box_size, as_ or kind, palm_up)
         k = self.key(edit)
         if self.applied[kind] == k:
             return False
@@ -404,26 +513,29 @@ class PickMotion:
         self.info[kind] = info
         return True
 
-    def note(self, supports, box_size):
+    def note(self, supports, box_size, palms=None):
         """What the last sync was asked for, which shown() reads."""
-        self.last = {'supports': dict(supports), 'boxSize': list(box_size) if box_size else box_size}
+        self.last = {'supports': dict(supports), 'boxSize': list(box_size) if box_size else box_size,
+                     'palms': dict(palms or {'pick': 0, 'place': 0})}
 
-    def sync(self, supports, box_size, bend=None):
-        """The edits for the supports {pick, place} (m) and the page's box size. bend: the bend that plays ('pick' or
-        'place'), whose height and manual edit both clips get, or None, where each has its own. Returns the kinds whose
-        rows changed."""
-        self.note(supports, box_size)
+    def sync(self, supports, box_size, bend=None, palms=None):
+        """The edits for the supports {pick, place} (m), the page's box size and the palms by the height {pick, place}
+        (m). bend: the bend that plays ('pick' or 'place'), whose height, palms and manual edit both clips get, or
+        None, where each has its own. Returns the kinds whose rows changed."""
+        palms = palms or {'pick': 0, 'place': 0}
+        self.note(supports, box_size, palms)
         out = []
         for kind in ('pick', 'place'):
             as_ = bend or kind
-            if self.use(kind, supports.get(as_) or 0, box_size, as_):
+            if self.use(kind, supports.get(as_) or 0, box_size, as_, palms.get(as_) or 0):
                 out.append(kind)
         return out
 
     def own_key(self, kind):
         """The key of a kind's own edit for the last sync, or None before one."""
         l = self.last
-        return None if l is None else self.key(self.edit(l['supports'].get(kind) or 0, l['boxSize'], kind))
+        return None if l is None else self.key(self.edit(l['supports'].get(kind) or 0, l['boxSize'], kind,
+                                                         l['palms'].get(kind) or 0))
 
     def borrowed(self, kind):
         """The kind plays with the edit of the other kind's bend, not with its own."""
@@ -438,7 +550,7 @@ class PickMotion:
                 or next((c for c in self.clips if c['kind'] == kind), None))
         if l is None or clip is None:
             return self.info[kind]
-        edit = self.edit(l['supports'].get(kind) or 0, l['boxSize'], kind)
+        edit = self.edit(l['supports'].get(kind) or 0, l['boxSize'], kind, l['palms'].get(kind) or 0)
         k = self.key(edit)
         memo = self.shownMemo.get(kind)
         if memo is None or memo['key'] != k:
@@ -525,10 +637,10 @@ class PickMotion:
         self.applied = {'pick': '', 'place': ''}
         self.info = {'pick': None, 'place': None}
 
-    def prepare(self, supports, box_size, as_='pick'):
+    def prepare(self, supports, box_size, as_='pick', palm_up=0):
         """Solves ahead the edits of these supports, so a table the robot goes to does not wait for the solve."""
         for s in supports:
-            edit = self.edit(s, box_size, as_)
+            edit = self.edit(s, box_size, as_, palm_up)
             for clip in self.clips:
                 self.solved(clip, edit)
 
