@@ -78,10 +78,20 @@ The settings of the page's Play panel are flags of `mm_driver.py`, each with the
 the default from the data variant's `config.json`, the driver takes the same value. UI 3's *Settings* tab (the deploy
 repo, `README_BOX_SIM.md`, *UI 3*) sets them while the driver runs, and a restart from UI 3 keeps them.
 
+Four defaults are not the page's since 2026-11-26. They are what the robot session of 2026-11-20 ended with for a box
+on the floor: `--palm-force` 10 N (the page: 40), `--shoulder-open` 0.6 rad (0.4), `--box-ahead` 5 cm (0: the robot
+kept hitting the box) and `--pick-palms 0,0.06,0,0.06`, both palms 6 cm up their side faces (no shift). A 12 in box on
+top of a 16 in box was taken in that session with no palm shift and 30 N (`--pick-palms 0,0,0,0 --palm-force 30`).
+`mm_g1/` keeps the page's values (`boxAhead` 0, no manual edit), so the parity checks are not changed. The deploy
+repo's `README_BOX_REAL.md`, *Defaults from the robot session of 2026-11-20*, has what each does. The sim does not
+agree with the robot: in its floor session the box left the hands in the carry with these values in 3 of 3 runs,
+where the page's put it down in 5 of 7 (the deploy repo's `README_BOX_SIM.md`, *Results*), so a sim session takes
+the page's on the command line: `--palm-force 40 --shoulder-open 0.4 --box-ahead 0 --pick-palms 0,0,0,0`.
+
 | page setting | flag | default |
 |---|---|---|
 | Anchoring | `--yaw-gain` (snap-xyyaw: 1, snap-xy: 0), `--hold` | 1, `low` |
-| Grasp heuristic (and its nine presets) | `--palm-force`, `--force-at` (the force on the palms or on the wrists), `--palm-target`, `--shoulder-squeeze`, `--wrist-squeeze`, `--shoulder-open` | 40 N, `palm`, `box`, 0, 0, 0.4 rad |
+| Grasp heuristic (and its nine presets) | `--palm-force`, `--force-at` (the force on the palms or on the wrists), `--palm-target`, `--shoulder-squeeze`, `--wrist-squeeze`, `--shoulder-open` | 10 N (the page: 40), `palm`, `box`, 0, 0, 0.6 rad (the page: 0.4) |
 | Pick and place speed, slowed down | `--pick-speed`, `--pick-slow` | 1, `clip` |
 | Root warping, leave when moved | `--warp`, `--leave-moved` | `pickstep`, 0.5 m |
 | Box search, rising, transition cost | `--box-entry`, `--rise`, `--transition-cost` | `walk`, `finish`, 0 |
@@ -89,7 +99,7 @@ repo, `README_BOX_SIM.md`, *UI 3*) sets them while the driver runs, and a restar
 | A bend ends | `--bend-out` (`cancel`: only by its grasp or release, or by a cancel, which rises at the frame of the other SceneBot clip with the same joints, with no search. `leave`: back to Locomotion while upright, a cancel only while bent, at the frame the search finds) | `cancel` |
 | Upright tilt, box database | `--upright-tilt`, `--box-db` | 30 deg, `same` |
 | Foot locking, a foot still in the air when its contact starts | `--foot-lock`, `--foot-land` (m above the playing frame's foot, `off`: locked at once) | `on`, 0.02 m |
-| Walk to, box farther than in the data | `--loco-target` (`arrive`: the stance, arriving there in 1 s; `stance`; `centre`), `--box-ahead` | `arrive`, 0 |
+| Walk to, box farther than in the data | `--loco-target` (`arrive`: the stance, arriving there in 1 s; `stance`; `centre`), `--box-ahead` | `arrive`, 0.05 m (the page: 0) |
 | Turning in Locomotion: turn speed limit, rotation halflife | `--turn-rate` (deg/s the simulation object of Locomotion turns at most, `0`: no limit), `--rot-halflife` (s, the halflife of the spring that turns it) | 60 deg/s (no limit until v4.2.1), 0.27 s |
 | Matching weights | `--weights-loco`, `--weights-arrive`, `--weights-pick`, `--weights-place` (pick and place: 7 values, or 9 with a weight for x and one for y of the box position and of the box direction) | the variant's; Arriving: trajectory positions 1, directions 1.5, velocity 0 |
 | Transitions: by cost | `--box-enter-pick`, `--box-enter-place`, `--box-leave-pick`, `--box-leave-place` | 1.5, 1.5, 2.0, 2.0 (2.5, 2.5, 4.0, 4.0 until v4.0.1) |
@@ -99,7 +109,7 @@ repo, `README_BOX_SIM.md`, *UI 3*) sets them while the driver runs, and a restar
 | Transitions: by distance, for a pick and for a put-down (0: by the cost only) | `--force-engage-radius`, `--place-engage-radius` | 0.6 m (1.1 m until v4.0.1), the variant's 0.4 m |
 | The distance rules' constants of the page's controller, not on its panel | `--engage-radius`, `--reapproach-time` | 3 m, 1 s |
 | Pick motion: adjust to the height under the box, to the box size | `--pick-height`, `--pick-size` | `on`, `off` |
-| Pick motion: the box solved for, the box at rest, the palms, the grip | `--pick-box`, `--pick-forward`, `--pick-left`, `--pick-up`, `--pick-yaw`, `--pick-palms`, `--pick-grip-keep` | `data`, 0, 0, 0, 0, `0,0,0,0`, `off` |
+| Pick motion: the box solved for, the box at rest, the palms, the grip | `--pick-box`, `--pick-forward`, `--pick-left`, `--pick-up`, `--pick-yaw`, `--pick-palms`, `--pick-grip-keep` | `data`, 0, 0, 0, 0, `0,0.06,0,0.06` (the page: `0,0,0,0`), `off` |
 | Pick motion: the put down has its own box at rest and palms | `--place-edit` (`pick`: the pick's, or `own`), `--place-edit-forward`, `--place-edit-left`, `--place-edit-up`, `--place-edit-yaw`, `--place-edit-palms`, `--place-edit-grip-keep` | `pick`, 0, 0, 0, 0, `0,0,0,0`, `off` |
 
 The page's Transitions tab (lmm-g1-box v3.6.1) has one threshold for a pick and one for a place, so `--box-enter`,

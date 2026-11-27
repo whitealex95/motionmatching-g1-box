@@ -64,7 +64,9 @@ What differs from the page, because the robot is measured, not simulated:
     radius) took it, in the transition, in 'match' 'engaged' and on the terminal ('engage' is the last check)
 
 The page's Play panel settings are flags with the page's defaults (the data variant's config.json where the page takes
-them from it), set live from UI 3's Settings tab:
+them from it), set live from UI 3's Settings tab. Four defaults are not the page's since 2026-11-26, from the robot
+session of 2026-11-20 with a box on the floor: --palm-force 10 (40), --shoulder-open 0.6 (0.4), --box-ahead 0.05 (0)
+and --pick-palms 0,0.06,0,0.06 (no shift):
   anchoring        --yaw-gain, --hold
   grasp heuristic  --palm-force, --force-at, --palm-target, --shoulder-squeeze, --wrist-squeeze, --shoulder-open
   pick and place   --pick-speed, --pick-slow, --warp, --leave-moved, --box-entry, --walk-on, --bend-out, --rise,
@@ -2640,10 +2642,13 @@ def main():
                          'its tracker does not wait, and here 25 left the robot 0.3-0.7 s behind the driver')
     ap.add_argument('--box-size', type=size3, default=[0.335, 0.335, 0.36],
                     help="m, the box the controller avoids and puts down (the page's box of the variant)")
-    ap.add_argument('--palm-force', type=float, default=40.0,
-                    help='N on each palm (or wrist, --force-at) toward the box (the page: 40)')
-    ap.add_argument('--shoulder-open', type=float, default=0.4,
-                    help='rad of outward shoulder roll while the box controller reaches with empty hands (the page: 0.4)')
+    ap.add_argument('--palm-force', type=float, default=10.0,
+                    help='N on each palm (or wrist, --force-at) toward the box. 10 since 2026-11-26, from the robot '
+                         'session of 2026-11-20 (the page: 40). That session took a 12 in box from the top of a '
+                         '16 in box with 30')
+    ap.add_argument('--shoulder-open', type=float, default=0.6,
+                    help='rad of outward shoulder roll while the box controller reaches with empty hands. 0.6 since '
+                         '2026-11-26, from the robot session of 2026-11-20 (the page: 0.4)')
     ap.add_argument('--shoulder-kp', type=float, default=SHOULDER_ROLL_KP,
                     help="the node's shoulder roll kp, which turns --shoulder-open into an arm_tau torque (the node's "
                          "default gains; 40 with the lab's --debug-arm-pd-gains)")
@@ -2724,8 +2729,10 @@ def main():
     g.add_argument('--loco-target', choices=('arrive', 'stance', 'centre'), default='arrive',
                    help="Locomotion walks to the box's stance, arriving there in 1 s (the Arriving query), to the stance "
                         'along its axis, or to the box or marker centre')
-    g.add_argument('--box-ahead', type=float, default=0.0,
-                   help='m: the pick and place motions take the box this much farther from the robot than the data (0-0.1)')
+    g.add_argument('--box-ahead', type=float, default=0.05,
+                   help='m: the pick and place motions take the box this much farther from the robot than the data '
+                        '(0-0.1). 0.05 since 2026-11-26: in the robot session of 2026-11-20 the robot kept hitting '
+                        'the box (the page: 0)')
     g.add_argument('--turn-rate', type=float, default=60.0,
                    help='deg/s: the simulation object of Locomotion turns at most this fast, so a turn to a target '
                         'behind the robot is no faster than a small one (0: no limit, the rule up to lmm-g1-box v4.2.1)')
@@ -2749,8 +2756,10 @@ def main():
     g.add_argument('--pick-up', type=float, default=0.0,
                    help='m: with --pick-height off, the box at rest this high for the pick and the put-down')
     g.add_argument('--pick-yaw', type=float, default=0.0, help='rad: the box at rest turned this much')
-    g.add_argument('--pick-palms', type=palms4, default='0,0,0,0',
-                   help='m, LX,LZ,RX,RZ: each palm moved along and up its side face of the box')
+    g.add_argument('--pick-palms', type=palms4, default='0,0.06,0,0.06',
+                   help='m, LX,LZ,RX,RZ: each palm moved along and up its side face of the box. Both palms 6 cm up '
+                        'since 2026-11-26, from the robot session of 2026-11-20 (the page: 0,0,0,0). That session '
+                        'took a 12 in box from the top of a 16 in box with no shift')
     g.add_argument('--pick-grip-keep', choices=('on', 'off'), default='off',
                    help='the palms keep the grip of the grasp on the held box (only with an edit: the page skips it '
                         'for a box on the floor with no other change)')
