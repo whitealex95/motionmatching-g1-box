@@ -11,10 +11,23 @@ from .lmm import LMMBackend, load_lmm
 from .mathq import hypot, lerp, qfrom_yaw, qmul_vec, qslerp_shortest_approx, qyaw, wrap_angle
 from .pickmotion import palm_rule, palm_up_at
 
-# Learned Motion Matching (the page's LMM_BACKENDS): the folder of a variant's networks. lmm: a Projector, a Stepper and
-# a Decompressor for the Box controller and a set for Locomotion, the one of the EMM takes. lmm-one: one set for both.
-LMM_BACKENDS = {'lmm': 'nets', 'lmm-one': 'nets_one'}
+# Learned Motion Matching (the page's LMM_BACKENDS): the folder of a variant's networks. lmm-one: one Projector, one
+# Stepper and one Decompressor for both controllers. lmm: a set for the Box controller and a set for Locomotion, the
+# one of the EMM takes.
+LMM_BACKENDS = {'lmm-one': 'nets_one', 'lmm': 'nets'}
 BACKENDS = ('mm', *LMM_BACKENDS)
+# The releases of the page's networks (its LMM_NETWORKS, ?networks=), the first the one the page opens with. end: what
+# the folders of a release have after their name. label, note: the page's words for it. Both were trained on the same
+# databases with the same features and play under the same rules.
+LMM_NETWORKS = {
+    'v5.0.1': {'end': '', 'label': 'Decompressor of 2 hidden layers, Stepper windows of 40 frames',
+               'note': 'a Decompressor of 2 hidden layers and a Stepper trained on windows of 40 frames, and in the one '
+                       'set for both controllers a Stepper of 724 hidden units whose loss counts a window of the Box '
+                       'controller 4 times'},
+    'v5.0': {'end': '_v5.0', 'label': 'Decompressor of 1 hidden layer, Stepper windows of 20 frames',
+             'note': 'a Decompressor of 1 hidden layer and a Stepper of 512 hidden units trained on windows of 20 frames'},
+}
+DEFAULT_NETWORKS = next(iter(LMM_NETWORKS))
 
 INITIAL_TABLES = [{'label': 'T1', 'pos': [-4.6, -5.0], 'yaw': math.pi + 0.3, 'size': [0.6, 0.9, 0.4]}]
 INITIAL_BOXES = [{'label': 'A', 'pos': [2.0, 0.4], 'yaw': 0.3}, {'label': 'B', 'pos': [-1.8, 2.2], 'yaw': -0.6},
@@ -339,13 +352,16 @@ class Sim:
         self.world.box_size = list(v)
 
     @classmethod
-    def build(cls, loco='emmboth', variant=DEFAULT_VARIANT, backend='mm', exact=True, **opts):
+    def build(cls, loco='emmboth', variant=DEFAULT_VARIANT, backend='mm', exact=True, networks=DEFAULT_NETWORKS, **opts):
         """A data variant on the given Locomotion database, as the live page starts it. backend 'lmm' or 'lmm-one': the
         networks of Learned Motion Matching play in place of the exact search, on the Locomotion of the EMM takes they
-        were trained with (the page's useLMM). The exact backend stays, as mm, for what shows the databases. exact
-        False: the networks as one matrix product a layer (LMMBackend)."""
+        were trained with (the page's useLMM). networks: the release of those networks (LMM_NETWORKS). The exact backend
+        stays, as mm, for what shows the databases. exact False: the networks as one matrix product a layer
+        (LMMBackend)."""
         if backend not in BACKENDS:
             raise ValueError(f'backend {backend}: one of {", ".join(BACKENDS)}')
+        if networks not in LMM_NETWORKS:
+            raise ValueError(f'networks {networks}: one of {", ".join(LMM_NETWORKS)}')
         if backend != 'mm':
             loco = 'emmboth'
         mm = MMBackend(variant=variant, loco=loco)
@@ -355,9 +371,11 @@ class Sim:
         sim = cls(controller, FootLock(robot['bodies']), mm.cfg)
         sim.mm = mm
         sim.variant, sim.backend_name = variant, backend
+        sim.networks = networks if backend != 'mm' else None
         if backend != 'mm':
-            folder = os.path.join(variant_dirs(variant)['data'], LMM_BACKENDS[backend])
-            nets = load_lmm(folder) if backend == 'lmm-one' else load_lmm(folder, os.path.join(EMM_LOCO_DIR, 'nets'))
+            end = LMM_NETWORKS[networks]['end']
+            folder = os.path.join(variant_dirs(variant)['data'], LMM_BACKENDS[backend] + end)
+            nets = load_lmm(folder) if backend == 'lmm-one' else load_lmm(folder, os.path.join(EMM_LOCO_DIR, 'nets' + end))
             controller.set_backend(LMMBackend(mm.cfg, nets, exact=exact), True)
         return sim
 

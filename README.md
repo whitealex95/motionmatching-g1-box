@@ -2,9 +2,9 @@
 
 The G1 walks to a box, picks it up, carries it and puts it down, the way of lmm-g1-box's page
 ([jhkim.me/lmm-g1-box](https://jhkim.me/lmm-g1-box/?physics=1&tracker=sonic_release&tab=play):
-the Play tab, physics on, the tracker `sonic_release`, the page's defaults of its tag `v5.0`, `3bce03f`). The page has
-six controllers since v5.0 and so has this driver: two data variants, each played by Motion Matching (the exact
-search) or by Learned Motion Matching in two forms (*The six controllers* below). The page's controller, its
+the Play tab, physics on, the tracker `sonic_release`, the page's defaults of its tag `v5.0.1`, `568904a`). The driver
+runs the page's controllers: two data variants, each played by Motion Matching (the exact search) or by Learned Motion
+Matching in two forms, with the networks of v5.0.1 or of v5.0 (*The controllers* below). The page's controller, its
 networks' evaluation and its pick motion (the pick editor's whole-body IK, which solves the pick and the put-down
 again for the height under the box) are ported here from its JavaScript (lmm-g1-box `web/js/`) to Python in
 `mm_g1/`, and the page's motion data and networks are copied into `data/` (`data/README.md` lists each file, its
@@ -76,10 +76,23 @@ The box must be the variant's, 0.338 x 0.335 x 0.36 m. `README_BOX_SIM.md` (*The
 `README_BOX_REAL.md` (*Keys in the box driver window*, *Driver options*) have the keys, the results and what
 each default below is for.
 
-## The six controllers
+## The controllers
 
-lmm-g1-box v5.0 has two data variants and three ways to play each. The driver takes both as flags, and UI 3's
-*Controller* card (the deploy repo, the Settings tab) restarts the driver with another pair, not in POSE.
+lmm-g1-box has two data variants and three ways to play each, and for Learned Motion Matching two releases of its
+networks (v5.0.1, the page's default, and v5.0). The driver takes each as a flag, and UI 3's *Controller* card (the
+deploy repo, the Settings tab) restarts the driver with another choice, not in POSE.
+
+```bash
+python -m sonic_g1_box.mm_driver --no-window
+# another controller: add its flags to the line above
+#   controller                          networks   add to the command
+#   mm                                  -          (nothing: the default)
+#   lmm-one, one set for box and loco   v5.0.1     --backend lmm-one
+#   lmm-one, one set for box and loco   v5.0       --backend lmm-one --networks v5.0
+#   lmm, separate box and loco          v5.0.1     --backend lmm
+#   lmm, separate box and loco          v5.0       --backend lmm --networks v5.0
+#   every row also takes --variant sbplace
+```
 
 | `--variant` | on the page | what it is |
 |---|---|---|
@@ -92,8 +105,18 @@ picks solved ahead (`pick_heights.*`) and its networks.
 | `--backend` | what plays | files |
 |---|---|---|
 | `mm` (default) | Motion Matching: the exact search of the Matching Databases, the frames of the Animation Database | the databases |
-| `lmm` | Learned Motion Matching, a set of networks for each controller: a Projector, a Stepper and a Decompressor for the Box controller of the variant (`data/<variant>/nets/`) and a set for Locomotion (`data/emm_loco/nets/`) | 4.9 MB of networks |
-| `lmm-one` | Learned Motion Matching, one set of networks for both controllers (`data/<variant>/nets_one/`) | 2.6 MB of networks |
+| `lmm-one` | Learned Motion Matching, one set of networks for both controllers: one Projector, one Stepper and one Decompressor (`data/<variant>/nets_one/`) | 3.7 MB of networks (v5.0: 2.6 MB) |
+| `lmm` | Learned Motion Matching, a set of networks for each controller: a Projector, a Stepper and a Decompressor for the Box controller of the variant (`data/<variant>/nets/`) and a set for Locomotion (`data/emm_loco/nets/`) | 6.0 MB of networks (v5.0: 4.9 MB) |
+
+| `--networks` | on the page | what it is | folders |
+|---|---|---|---|
+| `v5.0.1` (default) | the networks the page opens with since v5.0.1 | more exact networks from the same databases and features: a Decompressor of 2 hidden layers, a Stepper trained on windows of 40 frames, and in the one set for both controllers a Stepper of 724 hidden units whose loss counts a window of the Box controller 4 times | `nets_one/`, `nets/`, `data/emm_loco/nets/` |
+| `v5.0` | `?networks=v5.0` | the networks before: a Decompressor of 1 hidden layer, a Stepper of 512 hidden units trained on windows of 20 frames | the same names with `_v5.0` after them |
+
+`--networks` is read only with `--backend lmm-one` or `lmm`. Both releases have the same inputs and outputs and play
+under the same rules, so nothing else of the driver changes with it. The list is `LMM_NETWORKS` in `mm_g1/sim.py`,
+and the driver sends it to UI 3 with the page's words for each release, so a later release is one more entry there
+and one more folder in `data/`.
 
 With Learned Motion Matching the Projector takes the place of the search, the Stepper of the next frame and the
 Decompressor of the Animation Database. The Decompressor of the Box controller takes the height the box stands at
@@ -108,13 +131,21 @@ the robot's motion comes from the networks alone, and UI 3's Matching card has n
 `--net-sums` picks how the networks are evaluated: `fast` (default), one matrix product a layer in float32, or
 `page`, each sum rounded to float32 after every term as the page's JavaScript does, bit for bit. The two differ by
 1e-6 to 5e-5 in a network's output. A re-plan of 60 frames took 176 ms with `mm`, 60 ms with `lmm` and `fast` and
-125 ms with `page` (medians, on a machine loaded by other work, 2026-11-27).
+125 ms with `page` (medians, on a machine loaded by other work, 2026-11-27, the networks of v5.0). One step of the
+controller, a 60 Hz frame of the scripted sequence with no robot and `fast`, on a quiet machine (2026-11-28, medians
+of 1,800 frames): 0.98 ms with `mm`, 1.07 ms with `lmm-one` and the networks of v5.0.1 (0.66 ms with those of v5.0),
+0.64 ms with `lmm` (0.65 ms).
 
-The page's own notes on Learned Motion Matching (its README and CHANGELOG under v5.0): in its kinematic mode both
-forms finish its scripted sequence in both variants. In its physical mode with SONIC release the run it opens with
-finishes with `lmm-one` in both variants and stops with `lmm` in both, the robot standing still beside its stance in
-the arrive state of Locomotion while it carries a box, and the one set is less exact on the frames of the Box
-controller. The deploy repo's `README_BOX_SIM.md`, *Results*, has our sim runs of the six.
+The page's own notes on Learned Motion Matching (its README and CHANGELOG under v5.0 and v5.0.1): in its kinematic
+mode both forms finish its scripted sequence in both variants, with either release. With the networks of v5.0, in its
+physical mode with SONIC release the run it opens with finishes with `lmm-one` in both variants and stops with `lmm`
+in both, the robot standing still beside its stance in the arrive state of Locomotion while it carries a box, and the
+one set is less exact on the frames of the Box controller. With the networks of v5.0.1 the page's rollout check over
+the stretch with no projection has the grasp or the release in every rollout of the one set, at most 1 frame off
+(v5.0's one set: up to 10 frames off, and none in 22 of the 682 rollouts of `sbplace`). The page's one physical run
+of each with them: `lmm-one` finishes in both variants, `lmm` finishes with `sbplace` and not with the default
+variant, where a box slips out of the hands. The deploy repo's `README_BOX_SIM.md`, *Results*, has our sim runs with
+the networks of v5.0. Those of v5.0.1 were not run in the sim.
 
 ## The page's settings
 
@@ -140,7 +171,7 @@ session of 2026-11-20*, has what each value does.
 |---|---|---|
 | Anchoring | `--yaw-gain` (snap-xyyaw: 1, snap-xy: 0), `--hold` | 1, `low` |
 | Grasp heuristic (and its nine presets) | `--palm-force`, `--force-at` (the force on the palms or on the wrists), `--palm-target`, `--shoulder-squeeze`, `--wrist-squeeze`, `--shoulder-open` | 10 N (the page: 40), `palm`, `box`, 0, 0, the variant's: 0.6 rad, `sbplace` 0.4 |
-| Data variant, what plays it (*The six controllers*) | `--variant`, `--backend`, `--net-sums` | `sbplace-ahead5-palmup6`, `mm`, `fast` |
+| Data variant, what plays it, the release of the networks (*The controllers*) | `--variant`, `--backend`, `--networks`, `--net-sums` | `sbplace-ahead5-palmup6`, `mm`, `v5.0.1`, `fast` |
 | Pick and place speed, slowed down | `--pick-speed`, `--pick-slow` | 1, `clip` |
 | Root warping, leave when moved | `--warp`, `--leave-moved` | `pickstep`, 0.5 m |
 | Box search, rising, transition cost | `--box-entry`, `--rise`, `--transition-cost` | `walk`, `finish`, 0 |
@@ -273,15 +304,20 @@ The page simulates the robot. Here the robot is measured, a little late and with
 
 ```bash
 V=sbplace-ahead5-palmup6      # or sbplace
-B=mm                          # or lmm, lmm-one
-node tools/page_parity/js_trace.mjs ~/Projects/lmm-g1-box /tmp/js.jsonl --states /tmp/states.jsonl --variant $V --backend $B
-python tools/page_parity/check_parity.py /tmp/js.jsonl --forced /tmp/states.jsonl --variant $V --backend $B
-python tools/page_parity/check_parity.py /tmp/js.jsonl --variant $V --backend $B
+B=mm                          # or lmm-one, lmm
+N=v5.0.1                      # or v5.0: the release of the networks of lmm-one and lmm
+node tools/page_parity/js_trace.mjs ~/Projects/lmm-g1-box /tmp/js.jsonl --states /tmp/states.jsonl --variant $V --backend $B --networks $N
+python tools/page_parity/check_parity.py /tmp/js.jsonl --forced /tmp/states.jsonl --variant $V --backend $B --networks $N
+python tools/page_parity/check_parity.py /tmp/js.jsonl --variant $V --backend $B --networks $N
 node tools/page_parity/js_match_cases.mjs ~/Projects/lmm-g1-box /tmp/cases.json --variant $V
 python tools/page_parity/check_parity.py /tmp/cases.json --cases --variant $V
 node tools/page_parity/js_pickmotion.mjs ~/Projects/lmm-g1-box /tmp/pickmotion --variant $V
-python tools/page_parity/check_pickmotion.py /tmp/pickmotion --variant $V
+python tools/page_parity/check_pickmotion.py /tmp/pickmotion
 ```
+
+The lmm-g1-box checkout is at the tag the check is against (`--networks` needs `v5.0.1` or later). A copy of a tag
+does as well: `git -C ~/Projects/lmm-g1-box archive v5.0.1 physics web/js web/data web/vendor web/package.json | tar
+-x -C DIR`.
 
 The forced check loads the page's whole state before each frame of the page's scripted sequence, steps once and
 compares the state after it. A free run (the third line) follows the page until rounding decides a near tie in the
@@ -290,23 +326,30 @@ search, and from there it takes another path of the same controller. In one test
 IK. `--baked` on both sides takes the rows the variant has solved ahead, as the page does. The checks evaluate the
 networks with the page's sums (`NNet.evaluate`), not with the driver's default `--net-sums fast`.
 
-All checks pass against lmm-g1-box `v5.0` (`3bce03f`, 2026-11-27), for both data variants and the three backends, as
-they did against `v4.2.3` (`9c45ac7`), `v4.2.2` (`3d599cf`), `v4.2.1` (`121379f`), `v4.2` (`b2a0a84`), `v4.0.1`
-(`114dcef`) and `v4.0` (`51f3eae`) and the first two against `v3.0`. The numbers against `v5.0` (2026-11-27):
+All checks pass against lmm-g1-box `v5.0.1` (`568904a`, 2026-11-28), for both data variants, the three backends and
+both releases of the networks, as they did against `v5.0` (`3bce03f`), `v4.2.3` (`9c45ac7`), `v4.2.2` (`3d599cf`),
+`v4.2.1` (`121379f`), `v4.2` (`b2a0a84`), `v4.0.1` (`114dcef`) and `v4.0` (`51f3eae`) and the first two against
+`v3.0`. The numbers against `v5.0.1` (2026-11-28, on a copy of the tag):
 
-| variant | backend | frames | forced check: discrete differences ↓ | forced check: largest gap ↓ | free run follows the page for |
-|---|---|---|---|---|---|
-| `sbplace-ahead5-palmup6` | `mm`, the picks solved here | 5,106 | 0 | below 1.1e-13 | all frames |
-| `sbplace-ahead5-palmup6` | `mm`, the picks solved ahead | 5,029 | 0 | below 1.1e-13 | all frames |
-| `sbplace-ahead5-palmup6` | `lmm` | 4,959 | 0 | below 1.1e-13 | all frames |
-| `sbplace-ahead5-palmup6` | `lmm-one` | 4,981 | 0 | below 1.1e-13 | 451 frames |
-| `sbplace` | `mm`, the picks solved here | 4,966 | 0 | below 1.1e-13 | all frames |
-| `sbplace` | `mm`, the picks solved ahead | 4,959 | 0 | below 1.1e-13 | all frames |
-| `sbplace` | `lmm` | 4,954 | 0 | below 1.1e-13 | all frames |
-| `sbplace` | `lmm-one` | 4,905 | 0 | below 1.1e-13 | all frames |
+| variant | backend | networks | frames | forced check: discrete differences ↓ | forced check: largest gap ↓ | free run follows the page for |
+|---|---|---|---|---|---|---|
+| `sbplace-ahead5-palmup6` | `mm`, the picks solved here | - | 5,106 | 0 | below 1.1e-13 | all frames |
+| `sbplace-ahead5-palmup6` | `mm`, the picks solved ahead | - | 5,029 | 0 | below 1.1e-13 | all frames |
+| `sbplace-ahead5-palmup6` | `lmm-one` | v5.0.1 | 5,033 | 0 | below 1.1e-13 | all frames |
+| `sbplace-ahead5-palmup6` | `lmm-one` | v5.0 | 4,981 | 0 | below 1.1e-13 | 451 frames |
+| `sbplace-ahead5-palmup6` | `lmm` | v5.0.1 | 4,964 | 0 | below 1.1e-13 | all frames |
+| `sbplace-ahead5-palmup6` | `lmm` | v5.0 | 4,959 | 0 | below 1.1e-13 | all frames |
+| `sbplace` | `mm`, the picks solved here | - | 4,966 | 0 | below 1.1e-13 | all frames |
+| `sbplace` | `mm`, the picks solved ahead | - | 4,959 | 0 | below 1.1e-13 | all frames |
+| `sbplace` | `lmm-one` | v5.0.1 | 4,960 | 0 | below 1.1e-13 | all frames |
+| `sbplace` | `lmm-one` | v5.0 | 4,905 | 0 | below 1.1e-13 | all frames |
+| `sbplace` | `lmm` | v5.0.1 | 4,979 | 0 | below 1.1e-13 | all frames |
+| `sbplace` | `lmm` | v5.0 | 4,954 | 0 | below 1.1e-13 | all frames |
 
-Every row passes, so no value is bold. 1.1e-13 is the largest gap of the eight forced checks. The free run of
-`sbplace-ahead5-palmup6` with `lmm-one` leaves the page at frame 451 and its forced check passes: a difference in
+Every row passes, so no value is bold. 1.1e-13 is the largest gap of the twelve forced checks. The rows of `mm` and
+of the networks of v5.0 have the frames and the results they had against `v5.0`. The free run of
+`sbplace-ahead5-palmup6` with `lmm-one` and the networks of v5.0 leaves the page at frame 451, as it did against
+`v5.0`, and its forced check passes: a difference in
 the last bits of a library function between node and Python grows over the Stepper's steps there until a rule of the
 controller decides the other way. A free run that follows the page agrees with it to the 6 or 7 digits the trace is
 written with.
@@ -320,6 +363,13 @@ written with.
 
 What each release changed for this port:
 
+- `v5.0.1` brought a second release of every network, more exact, from the same databases and features and under
+  the same rules of the page (only settings of the trainers changed: a Decompressor of 2 hidden layers, Stepper
+  windows of 40 frames, and in the one set a Stepper of 724 hidden units with 4 times the weight on the windows of
+  the Box controller). The page opens with them and keeps those of v5.0 beside them (`?networks=v5.0`). Here:
+  `--networks` (`LMM_NETWORKS` in `mm_g1/sim.py`), the page's folders in `data/` (`nets/`, `nets_one/`,
+  `emm_loco/nets/` for v5.0.1 and the same names with `_v5.0` for the files that were there), and no change to
+  `mm_g1/lmm.py` or `mm_g1/nnet.py`: a network file says its own layers. The exact search moves as before.
 - `v5.0` brought Learned Motion Matching for both data variants in two forms: a set of networks for the Box
   controller of a variant beside the Locomotion set of `v4.3` (`lmm`), and one set for both controllers (`lmm-one`).
   The Decompressor of the Box controller takes the height the box stands at and the palm shift, and gives the lift of
@@ -399,6 +449,10 @@ tables): picking the box up and putting it down in front worked on the first try
 reliable: one run lifted it on the first regrasp, one on the second, four on the third to fifth crouch, and one not in
 300 s. The regrasp bends down 0.5 to 0.9 m from the box, and the hands reach it from about 0.5 m. One run of each
 scenario (pick9, shift7) ran the port of `1721681`, the others the port of `a41bd3f`. Untested on the robot.
+
+The networks of lmm-g1-box v5.0.1 (2026-11-28, the default of `--networks` since then) were not run in the sim: the
+parity checks above say that the driver plays what the page plays with them. The runs below are of the networks of
+v5.0 (`--networks v5.0`).
 
 With lmm-g1-box v5.0's six controllers (2026-11-27, `README_BOX_SIM.md` *Results*), the floor pick with a 3 s carry and
 the put-down, palm force 40 N: `mm` and `lmm` put the box down in 4 of 4 runs each, two runs a variant. `lmm-one` with

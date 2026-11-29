@@ -2,7 +2,8 @@
 pose) and live.sam3box's boxes (the map server's objects), on the real G1 or the deploy repo's sim.
 
 It runs the way of lmm-g1-box's page (Play tab, physical mode with the SONIC release tracker: the page's defaults of
-its tag v5.0), ported in mm_g1. The page's six controllers are --variant times --backend:
+its tag v5.0.1), ported in mm_g1. The page's controllers are --variant times --backend, with --networks for the
+networks:
   --variant    the data variant (a folder of data/). sbplace-ahead5-palmup6, the default and the page's: the box 5 cm
                farther than in the data, both palms up to 6 cm higher on the side faces of a box that stands low
                (6 cm on the floor, less in a straight line up to 40 cm, nothing above), the shoulders opened 0.6 rad.
@@ -10,13 +11,18 @@ its tag v5.0), ported in mm_g1. The page's six controllers are --variant times -
                (holosoma-v3-box338x335x360-apv5-good2-sbplace-angle60). --box-ahead, --shoulder-open and
                --palm-up-floor / --palm-up-zero-at are the variant's unless given
   --backend    mm, the default: exact Motion Matching over data/ (the Locomotion Matching Database 'emmboth', the
-               page's default, and the Box Matching Database). lmm: Learned Motion Matching (Holden et al. 2020),
-               a Projector, a Stepper and a Decompressor for the Box controller of the variant and a set for
-               Locomotion (the EMM takes'). lmm-one: one Projector, Stepper and Decompressor for both controllers.
-               The networks are the page's (data/<variant>/nets, nets_one, data/emm_loco/nets), evaluated as the
-               page evaluates them. With them there is no frame of a database that plays and no pick motion to
-               solve: the Decompressor of the Box controller takes the height under the box and the palm shift as
-               inputs. The settings the networks were trained with stay as trained (LMM_FIXED)
+               page's default, and the Box Matching Database). Learned Motion Matching (Holden et al. 2020) in two
+               forms. lmm-one: one Projector, Stepper and Decompressor for both controllers. lmm: a Projector, a
+               Stepper and a Decompressor for the Box controller of the variant and a set for Locomotion (the EMM
+               takes'). The networks are the page's, evaluated as the page evaluates them. With them there is no
+               frame of a database that plays and no pick motion to solve: the Decompressor of the Box controller
+               takes the height under the box and the palm shift as inputs. The settings the networks were trained
+               with stay as trained (LMM_FIXED)
+  --networks   the release of the page's networks that lmm-one and lmm play (mm_g1.sim LMM_NETWORKS). v5.0.1, the
+               default and the page's: more exact networks from the same databases and features (a Decompressor of
+               2 hidden layers, Stepper windows of 40 frames, and in the one set a Stepper of 724 hidden units), in
+               data/<variant>/nets_one, nets and data/emm_loco/nets. v5.0: the networks before, in the folders
+               with _v5.0 after their name
   controller   inertialization, foot locking, root warping, the arrive
                state and the moving-target rules. Before a grasp and before a release the task has two states
                (Stepping to the box, Bending down. Stepping to the marker, Lowering the box): the walk plays on
@@ -189,7 +195,7 @@ from mm_g1.pickmotion import PickMotion, palm_rule
 from mm_g1.mathq import hypot, qyaw
 from mm_g1.runner import (CONTROL_DT, GRIP_REF_DZ, HOLDS, GripCheck, StreamRunner, box_yaw_near, pelvis_yaw, sync_box,
                           to_present)
-from mm_g1.sim import BACKENDS, Sim
+from mm_g1.sim import BACKENDS, DEFAULT_NETWORKS, LMM_NETWORKS, Sim
 from pick_worker import PickWorker
 from route_follow import ROUTE_NAMES, RouteFollow, moving
 
@@ -239,7 +245,7 @@ BOX_LOCK_FLAGS = ('box_lock', 'box_lock_moving', 'box_freeze', 'box_lock_need', 
 LIVE_FLAGS = ('run_scale', 'tour_speed', 'tour_lookahead', 'tour_stand_speed', 'tour_stand_ramp', 'frame', 'place_ahead', 'place_left', *PAGE_FLAGS, 'empty_gap', 'table_min', *SEED_FLAGS,
               'objects_s', 'reach_fresh_s', 'sync_move', 'sync_turn', 'sync_search', 'sync_need',
               'sync_agree', *BOX_LOCK_FLAGS, 'place_plan_wait', 'follow_s', 'obstacle_radius')
-RESTART_FLAGS = ('variant', 'backend', 'net_sums', 'loco', 'lookahead', 'box_size', 'assoc_radius', 'fresh_s', 'grip_phys_dz', 'grip_need',
+RESTART_FLAGS = ('variant', 'backend', 'networks', 'net_sums', 'loco', 'lookahead', 'box_size', 'assoc_radius', 'fresh_s', 'grip_phys_dz', 'grip_need',
                  'fix_range_bias')
 GRID_DIM = 17 * 11
 L_SHOULDER_ROLL, R_SHOULDER_ROLL = 16, 23              # in the MuJoCo order of the 29 joints
@@ -745,10 +751,14 @@ class BoxDriver:
                     self.say(f"--{name.replace('_', '-')}: left at its default with --backend {args.backend}, which the "
                              'networks were trained with')
                     setattr(args, name, OP_DEFAULTS[name])
-        self.sim = Sim.build(loco=args.loco, variant=args.variant, backend=args.backend, exact=args.net_sums == 'page')
+        elif args.networks != DEFAULT_NETWORKS:
+            self.say(f'--networks {args.networks}: not used with --backend mm, which plays the databases')
+        self.sim = Sim.build(loco=args.loco, variant=args.variant, backend=args.backend, exact=args.net_sums == 'page',
+                             networks=args.networks)
         self.sim.box_size = list(args.box_size)
         cfg, mm = self.sim.cfg, self.sim.mm
-        self.model_version = f'lmm-g1-box {args.variant}, {BACKEND_NAMES[args.backend]}, Locomotion {args.loco}'
+        self.model_version = (f'lmm-g1-box {args.variant}, {BACKEND_NAMES[args.backend]}'
+                              + (f', the networks of {args.networks}' if self.lmm else '') + f', Locomotion {args.loco}')
         self.nets_mb = round(nets_bytes(self.sim.controller.backend.nets) / 1e6, 1) if self.lmm else None
         rule = palm_rule(cfg)
         # the variant's own defaults of the settings that are not the controller's
@@ -2322,6 +2332,9 @@ class BoxDriver:
             'controller_set': {'variant': self.args.variant, 'page_variant': self.sim.cfg.get('variant'),
                                'backend': self.args.backend, 'backend_name': BACKEND_NAMES[self.args.backend],
                                'variants': list(VARIANTS), 'backends': list(BACKENDS), 'backend_names': BACKEND_NAMES,
+                               'networks': self.sim.networks,
+                               'networks_list': [{'name': k, 'label': v['label'], 'note': v['note']}
+                                                 for k, v in LMM_NETWORKS.items()],
                                'nets_mb': self.nets_mb, 'fixed': list(LMM_FIXED) if self.lmm else [],
                                'palms': dict(self.sim.palms), 'palm_rule': dict(self.sim.palm_rule),
                                'supports': dict(self.sim.supports)},
@@ -2711,9 +2724,14 @@ def main():
                          "sbplace: as the data has it, the page's default up to v4.3. The frames and the databases are "
                          'the same')
     ap.add_argument('--backend', default='mm', choices=BACKENDS,
-                    help="what plays the variant (the page's ?backend=). mm: Motion Matching, the exact search. lmm: "
-                         'Learned Motion Matching, a Projector, a Stepper and a Decompressor for each controller. '
-                         'lmm-one: one Projector, Stepper and Decompressor for both controllers')
+                    help="what plays the variant (the page's ?backend=). mm: Motion Matching, the exact search. "
+                         'lmm-one: Learned Motion Matching, one Projector, Stepper and Decompressor for both '
+                         'controllers. lmm: a Projector, a Stepper and a Decompressor for each controller')
+    ap.add_argument('--networks', default=DEFAULT_NETWORKS, choices=list(LMM_NETWORKS),
+                    help="the release of the page's networks that --backend lmm and lmm-one play (the page's "
+                         '?networks=), trained on the same databases with the same features. '
+                         + ' '.join(f"{k}: {v['note']}." for k, v in LMM_NETWORKS.items())
+                         + ' Not used with --backend mm')
     ap.add_argument('--net-sums', default='fast', choices=('fast', 'page'),
                     help='how the networks of --backend lmm and lmm-one are evaluated. fast: one float32 matrix product '
                          "a layer. page: every sum rounded to float32 after each term, the page's values bit for bit, "
