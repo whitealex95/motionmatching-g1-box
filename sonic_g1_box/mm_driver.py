@@ -2,7 +2,7 @@
 pose) and live.sam3box's boxes (the map server's objects), on the real G1 or the deploy repo's sim.
 
 It runs the way of lmm-g1-box's page (Play tab, physical mode with the SONIC release tracker: the page's defaults of
-its tag v5.0.1), ported in mm_g1. The page's controllers are --variant times --backend, with --networks for the
+its tag v5.2temp), ported in mm_g1. The page's controllers are --variant times --backend, with --networks for the
 networks:
   --variant    the data variant (a folder of data/). sbplace-ahead5-palmup6, the default and the page's: the box 5 cm
                farther than in the data, both palms up to 6 cm higher on the side faces of a box that stands low
@@ -18,11 +18,25 @@ networks:
                frame of a database that plays and no pick motion to solve: the Decompressor of the Box controller
                takes the height under the box and the palm shift as inputs. The settings the networks were trained
                with stay as trained (LMM_FIXED)
-  --networks   the release of the page's networks that lmm-one and lmm play (mm_g1.sim LMM_NETWORKS). v5.0.1, the
-               default and the page's: more exact networks from the same databases and features (a Decompressor of
-               2 hidden layers, Stepper windows of 40 frames, and in the one set a Stepper of 724 hidden units), in
-               data/<variant>/nets_one, nets and data/emm_loco/nets. v5.0: the networks before, in the folders
-               with _v5.0 after their name
+  --networks   the release of the page's networks that lmm-one and lmm play (mm_g1.sim LMM_NETWORKS). Without the
+               flag: the one the page opens the variant and the form with, v5.1 for the default variant with
+               lmm-one and v5.0.1 for every other. For every variant and form: v5.0.1 (a Decompressor of 2 hidden
+               layers, Stepper windows of 40 frames, and in the one set a Stepper of 724 hidden units) and v5.0, the
+               networks before. For the default variant with lmm-one also: v5.1 (the 15 features that both
+               controllers have stand once in an input), v5.1-common (one normalization of them), v5.2-1a and
+               v5.2-1b (the goal in every frame: the Projector's answer says which controller plays, and Enter,
+               Leave, the take-over limit and the engage distances are read by no rule, GOAL_UNUSED), v5.2-2,
+               v5.2-1a-2 and v5.2-1b-2 (v5.1, v5.2-1a and v5.2-1b with a Projector that also reads a range scan).
+               A release the variant and the form do not have is refused
+  range scan   (networks that read one) 120 rays around the root, 0.15 to 1.5 m. Not the page's, whose scan is of
+               its own pillars: once a re-plan the map server's rangescan at the robot's SLAM pose, on the map the
+               controller reads with its padding, the same values for every frame of that re-plan (--scan-from
+               map, or free: no ray ends on anything). The map server first erases from its map what the controller
+               knows by its own rules: the task's box where it stands (--scan-skip-box), the box in the hands, in
+               the robot's frame where the reference holds it (--scan-skip-held), every place that box was in
+               the last --scan-skip-trail s (the map keeps what it saw of a lifted and carried box for its memory,
+               right where the robot walks next), and the box's footprint at the put-down marker
+               (--scan-skip-place), each --scan-skip-margin m past the footprint. All live
   controller   inertialization, foot locking, root warping, the arrive
                state and the moving-target rules. Before a grasp and before a release the task has two states
                (Stepping to the box, Bending down. Stepping to the marker, Lowering the box): the walk plays on
@@ -195,7 +209,7 @@ from mm_g1.pickmotion import PickMotion, palm_rule
 from mm_g1.mathq import hypot, qyaw
 from mm_g1.runner import (CONTROL_DT, GRIP_REF_DZ, HOLDS, GripCheck, StreamRunner, box_yaw_near, pelvis_yaw, sync_box,
                           to_present)
-from mm_g1.sim import BACKENDS, DEFAULT_NETWORKS, LMM_NETWORKS, Sim
+from mm_g1.sim import BACKENDS, LMM_NETWORKS, Sim, default_networks, networks_of
 from pick_worker import PickWorker
 from route_follow import ROUTE_NAMES, RouteFollow, moving
 
@@ -238,13 +252,21 @@ PAGE_FLAGS = ('hold', 'yaw_gain', 'foot_lock', 'foot_land', 'retry_lift', 'shoul
 # of the databases, the variant's palms by the height and no manual edit of the pick motion.
 LMM_FIXED = ('loco', 'box_db', 'pick_speed', 'pick_slow', 'walk_on', *WEIGHT_FLAGS, *PICK_FLAGS, *PICK_MANUAL,
              'place_edit', *PLACE_MANUAL, *PALM_RULE_FLAGS)
+# With networks that have the goal in every frame the Projector decides the take-over (the page: "Enter and Leave are
+# not used"): these settings are read by no rule then.
+GOAL_UNUSED = ('box_enter_pick', 'box_enter_place', 'box_leave_pick', 'box_leave_place', 'take_over', 'engage_radius',
+               'force_engage_radius', 'place_engage_radius')
+# The range scan of the networks that read one (UI 3's Range scan card): where it comes from and what the map server
+# erases from it (BoxDriver.scan_zones).
+SCAN_FLAGS = ('scan_from', 'scan_skip_box', 'scan_skip_held', 'scan_skip_trail', 'scan_skip_place', 'scan_skip_margin')
+SCAN_TRAIL_STEP = 0.1                   # m (or 15 deg) the box moves before the trail takes its next place
 # The seed's rules that are not the page's, in the order a re-plan checks them (UI 3's Anchoring card).
 SEED_FLAGS = ('skip_stopped', 'skip_stale', 'max_seed_jump', 'keep_out', 'pre_pose_full', 'track_delay', 'strip_seed_turns')
 # When a report of the box may move the controller's box (UI 3's Box tab, BoxDriver.box_gate).
 BOX_LOCK_FLAGS = ('box_lock', 'box_lock_moving', 'box_freeze', 'box_lock_need', 'box_still_s', 'box_lock_wait')
 LIVE_FLAGS = ('run_scale', 'tour_speed', 'tour_lookahead', 'tour_stand_speed', 'tour_stand_ramp', 'frame', 'place_ahead', 'place_left', *PAGE_FLAGS, 'empty_gap', 'table_min', *SEED_FLAGS,
               'objects_s', 'reach_fresh_s', 'sync_move', 'sync_turn', 'sync_search', 'sync_need',
-              'sync_agree', *BOX_LOCK_FLAGS, 'place_plan_wait', 'follow_s', 'obstacle_radius')
+              'sync_agree', *BOX_LOCK_FLAGS, 'place_plan_wait', 'follow_s', 'obstacle_radius', *SCAN_FLAGS)
 RESTART_FLAGS = ('variant', 'backend', 'networks', 'net_sums', 'loco', 'lookahead', 'box_size', 'assoc_radius', 'fresh_s', 'grip_phys_dz', 'grip_need',
                  'fix_range_bias')
 GRID_DIM = 17 * 11
@@ -751,12 +773,26 @@ class BoxDriver:
                     self.say(f"--{name.replace('_', '-')}: left at its default with --backend {args.backend}, which the "
                              'networks were trained with')
                     setattr(args, name, OP_DEFAULTS[name])
-        elif args.networks != DEFAULT_NETWORKS:
+            if args.networks is None:
+                args.networks = default_networks(args.variant, args.backend)
+        elif args.networks is not None:
             self.say(f'--networks {args.networks}: not used with --backend mm, which plays the databases')
         self.sim = Sim.build(loco=args.loco, variant=args.variant, backend=args.backend, exact=args.net_sums == 'page',
                              networks=args.networks)
         self.sim.box_size = list(args.box_size)
         cfg, mm = self.sim.cfg, self.sim.mm
+        nets = self.sim.controller.backend
+        self.net_goal = bool(getattr(nets, 'goal', None))
+        scan = getattr(nets, 'scan', None)
+        # the request's spec is the networks' own (nets.json), which the map server echoes
+        self.scan_spec = None if not scan else {'bins': int(scan['rays']), 'fov_deg': 360.0, 'min_range': float(scan['min_m']),
+                                                'max_range': float(scan['max_m']), 'value': scan['value']}
+        self.scan = self.free_scan('no re-plan yet')
+        self.scan_said = None
+        self.scan_stood = None          # (x, y, yaw): where the task's box last stood with no hand on it, map frame
+        self.scan_trail = collections.deque()       # (monotonic s, x, y, yaw): where the task's box was, map frame
+        if scan:
+            self.sim.scan_of = lambda root, yaw: self.scan['values']
         self.model_version = (f'lmm-g1-box {args.variant}, {BACKEND_NAMES[args.backend]}'
                               + (f', the networks of {args.networks}' if self.lmm else '') + f', Locomotion {args.loco}')
         self.nets_mb = round(nets_bytes(self.sim.controller.backend.nets) / 1e6, 1) if self.lmm else None
@@ -1010,6 +1046,112 @@ class BoxDriver:
         self.say(f'place at ({pos[0]:.2f}, {pos[1]:.2f}) m{on}, {self.args.place_ahead:.2f} m ahead of the controller')
         return True
 
+    # -- the range scan of the networks that read one (not the page's: its scan is of its own pillars) -----------
+    def free_scan(self, why):
+        n = self.scan_spec['bins'] if self.scan_spec else 0
+        return {'values': np.zeros(n, np.float32), 'xy': None, 'yaw': None, 'source': None, 'ok': False, 'skip': [],
+                'why': why}
+
+    def scan_zones(self):
+        """What the map server erases from its map before it casts the rays (its rangescan op's `skip`), each an
+        upright rectangle of the box's footprint: the task's box where it stands (--scan-skip-box), the box in the
+        hands, in the robot's frame where the reference holds it (--scan-skip-held), every place that box was in the
+        last --scan-skip-trail s (the map keeps what it saw of a lifted and carried box for its memory, and the robot
+        walks into those cells), and the footprint at the put-down marker (--scan-skip-place). The controller knows
+        these by its own rules, and on the page no box is in the scan."""
+        a, w = self.args, self.sim.world
+        half = [a.box_size[0] / 2, a.box_size[1] / 2]
+        zones = []
+        b = self.world_box()
+        if b is None:
+            self.scan_stood = None
+        elif w.holding_id is None:
+            self.scan_stood = (float(b['pos'][0]), float(b['pos'][1]), float(b['yaw']))
+        stood = self.scan_stood
+        cur = self.frame_now() if self.runner is not None and self.runner.produced > 0 else None
+        held = cur is not None and cur.held is not None and cur.ghost_box is not None
+        here = None                     # (x, y, yaw) of the task's box in the map frame now
+        if held:
+            g, q = cur.ghost_box, cur.qpos
+            yaw = pelvis_yaw(q)
+            c, s = math.cos(yaw), math.sin(yaw)
+            dx, dy = float(g[0] - q[0]), float(g[1] - q[1])
+            rel, ryaw = [c * dx + s * dy, -s * dx + c * dy], quat_yaw(g[3:7]) - yaw
+            if a.scan_skip_held == 'on':
+                zones.append({'what': 'held', 'frame': 'robot', 'xy': rel, 'yaw': ryaw, 'half': half})
+            if self.slam is not None:
+                (px, py), pyaw = self.slam['root_xy'][:2], float(self.slam['root_yaw'])
+                c, s = math.cos(pyaw), math.sin(pyaw)
+                here = (px + c * rel[0] - s * rel[1], py + s * rel[0] + c * rel[1], pyaw + ryaw)
+        elif stood is not None:
+            if a.scan_skip_box == 'on':
+                zones.append({'what': 'box', 'frame': 'map', 'xy': list(stood[:2]), 'yaw': stood[2], 'half': half})
+            here = stood
+        now, tr = time.monotonic(), self.scan_trail
+        if b is None:
+            tr.clear()
+        elif here is not None:
+            turn = abs((here[2] - tr[-1][3] + math.pi) % (2 * math.pi) - math.pi) if tr else 0.0
+            if tr and hypot(here[0] - tr[-1][1], here[1] - tr[-1][2]) < SCAN_TRAIL_STEP and turn < math.radians(15):
+                tr[-1] = (now, *tr[-1][1:])
+            else:
+                tr.append((now, *here))
+        while tr and now - tr[0][0] > a.scan_skip_trail:
+            tr.popleft()
+        for _, x, y, yw in list(tr)[:-1]:           # the newest place is the zone above
+            zones.append({'what': 'trail', 'frame': 'map', 'xy': [x, y], 'yaw': yw, 'half': half})
+        t = w.place_target
+        if t is not None and a.scan_skip_place == 'on':
+            zones.append({'what': 'place', 'frame': 'map', 'xy': [float(t['pos'][0]), float(t['pos'][1])],
+                          'yaw': float(t['yaw']), 'half': half})
+        return zones
+
+    def poll_scan(self):
+        """Once a re-plan: the map server's range scan at the robot's SLAM pose, on the map the controller reads
+        (padding included), for every frame of this re-plan, as the loco driver reads its scan. Free (no ray ends on
+        anything) with --scan-from free, with no answer and with no pose."""
+        if self.scan_spec is None:
+            return
+        a = self.args
+        if a.scan_from == 'free':
+            self.scan = self.free_scan('--scan-from free')
+            return
+        zones = self.scan_zones()
+        r = self.map.request({'op': 'rangescan', 'spec': self.scan_spec, 'skip': zones, 'margin': float(a.scan_skip_margin)})
+        said = None
+        if r is None:
+            self.scan = self.free_scan('no answer from the map server')
+            said = 'the range scan: no answer from the map server, read as free'
+        elif any(r['spec'].get(k) != v for k, v in self.scan_spec.items()):
+            self.scan = self.free_scan('the map server sampled another scan')
+            said = f"the range scan: the map server sampled {r['spec']}, the networks read {self.scan_spec}: read as free"
+        else:
+            self.scan = {'values': np.asarray(r['values'], np.float32).reshape(self.scan_spec['bins']),
+                         'xy': r['root_xy'] if r['localized'] else None, 'yaw': r['root_yaw'] if r['localized'] else None,
+                         'source': r['source'], 'ok': True, 'skip': r.get('skip') or [], 'why': r.get('why')}
+            if zones and 'skip' not in r:
+                said = ('the range scan: this map server erases nothing from it (its rangescan op has no skip: an older '
+                        'live.server), so the box is in the scan')
+        if said != self.scan_said:
+            self.scan_said = said
+            if said:
+                self.say(said)
+
+    def scan_state(self):
+        """UI 3's Range scan card, None when the networks read no scan."""
+        if self.scan_spec is None:
+            return None
+        s, b, sp = self.scan, self.sim.controller.backend, self.scan_spec
+        hit = s['values'] > 0                                               # (rays,)
+        trail = [z for z in s['skip'] if z['what'] == 'trail' and z.get('xy')]
+        return {'from': self.args.scan_from, 'ok': s['ok'], 'why': s['why'], 'source': s['source'],
+                'near': bool(b.scanNear), 'hits': int(hit.sum()), 'rays': sp['bins'],
+                'nearest_m': round(float(sp['max_range'] - s['values'].max() * (sp['max_range'] - sp['min_range'])), 2)
+                if hit.any() else None,
+                'skip': [z for z in s['skip'] if z['what'] != 'trail'],
+                'trail': [[round(z['xy'][0], 2), round(z['xy'][1], 2), round(z['yaw'], 2)] for z in trail],
+                'trail_half': trail[0]['half'] if trail else None}
+
     def place_height(self, x, y):
         """(z, words): the height a box put down at (x, y) stands on, from the map server's global map: the median top
         of the occupied cells within PLACE_HEIGHT_R when at least half the cells there are occupied and it is
@@ -1232,6 +1374,10 @@ class BoxDriver:
         if self.lmm and name in LMM_FIXED:
             return self.say(f'UI 3: {fl.flag(name)} stays at its default with --backend {self.args.backend}, which the '
                             'networks were trained with')
+        if name == 'scan_skip_margin' and not 0 <= v <= 0.5:
+            return self.say(f'UI 3: {fl.flag(name)} {v:g} refused: 0 to 0.5 m')
+        if name == 'scan_skip_trail' and not 0 <= v <= 60:
+            return self.say(f'UI 3: {fl.flag(name)} {v:g} refused: 0 to 60 s')
         if (name == 'palm_up_floor' and not 0 <= v <= 0.1) or (name == 'palm_up_zero_at' and not 0.1 <= v <= 0.6):
             return self.say(f'UI 3: {fl.flag(name)} {v:g} refused: ' + ('0 to 0.1 m' if name == 'palm_up_floor' else '0.1 to 0.6 m'))
         old = getattr(self.args, name)
@@ -1331,6 +1477,14 @@ class BoxDriver:
             vals = {n: fl.value(n, v) for n, v in changes.items() if n in fl.actions}
         except ValueError as e:
             return self.say(f'UI 3: restart refused: {e}')
+        variant, backend = vals.get('variant', self.args.variant), vals.get('backend', self.args.backend)
+        if backend != 'mm':
+            have = networks_of(variant, backend)
+            if 'networks' in vals and vals['networks'] not in have:
+                return self.say(f"UI 3: restart refused: the networks of {vals['networks']} are not a release of {variant} "
+                                f"with {backend}, which has {', '.join(have)}")
+            if 'networks' not in vals and (variant, backend) != (self.args.variant, self.args.backend):
+                vals['networks'] = have[0]         # as the page opens that variant and backend
         self.say('UI 3: restarting with ' + ' '.join(f'{fl.flag(n)} {fl.text(v)}' for n, v in vals.items()))
         self.publish_state()
         fl.restart(vals, close)
@@ -1497,6 +1651,7 @@ class BoxDriver:
         r = self.runner
         if self.release is not None and self.release['F'] is None:
             self.release['F'] = F
+        self.poll_scan()
         seeds, kept_out, held_back = r.seeds, r.kept_out, r.held_back
         first, _ = r.replan(F, robot, yaw_gain=gain)
         if self.trace is not None and r.seeds > seeds:
@@ -2333,16 +2488,24 @@ class BoxDriver:
                                'backend': self.args.backend, 'backend_name': BACKEND_NAMES[self.args.backend],
                                'variants': list(VARIANTS), 'backends': list(BACKENDS), 'backend_names': BACKEND_NAMES,
                                'networks': self.sim.networks,
-                               'networks_list': [{'name': k, 'label': v['label'], 'note': v['note']}
+                               'networks_list': [{'name': k, 'label': v['label'], 'note': v['note'],
+                                                  'goal': bool(v.get('goal')), 'scan': bool(v.get('scan'))}
                                                  for k, v in LMM_NETWORKS.items()],
+                               # the releases a data variant has for a backend, the page's default first
+                               'networks_of': {v: {b: networks_of(v, b) for b in BACKENDS if b != 'mm'} for v in VARIANTS},
+                               'goal': self.net_goal, 'scan': self.scan_spec is not None,
                                'nets_mb': self.nets_mb, 'fixed': list(LMM_FIXED) if self.lmm else [],
+                               'unused': list(GOAL_UNUSED) if self.net_goal else [],
                                'palms': dict(self.sim.palms), 'palm_rule': dict(self.sim.palm_rule),
                                'supports': dict(self.sim.supports)},
             'root_xy': None if cur is None else cur.qpos[0:2].tolist(),
             'root_yaw': None if cur is None else pelvis_yaw(cur.qpos),
             'ahead': [] if r is None else [r.frame_at(f).qpos[0:2].round(3).tolist() for f in range(self.cur, r.produced, 5)],
-            'grid': [0.0] * GRID_DIM, 'grid_source': None, 'scan_xy': None, 'scan_yaw': None, 'scan_encoding': 'none',
-            'map_ok': False, 'localized': self.slam is not None,
+            'grid': [0.0] * GRID_DIM, 'grid_source': self.scan['source'], 'scan_xy': self.scan['xy'],
+            'scan_yaw': self.scan['yaw'], 'scan_encoding': 'none' if self.scan_spec is None else 'range',
+            'range_scan': None if self.scan_spec is None else self.scan['values'].round(4).tolist(),
+            'scan_spec': self.scan_spec, 'scan': self.scan_state(),
+            'map_ok': self.scan['ok'], 'localized': self.slam is not None,
             'sync_err_m': None if last is None else last['d'],
             'heading_err_deg': None if last is None else math.degrees(last['dyaw']),
             'stick': self.move_stick()[:2].tolist(), 'max_speed': self.max_speed, 'route': self.route_follow.state(),
@@ -2629,6 +2792,8 @@ def page_value(name, v):
 
 
 def engage_by(e):
+    if e.get('by_network'):
+        return 'network'
     return 'both' if e['by_cost'] and e['by_dist'] else 'cost' if e['by_cost'] else 'distance'
 
 
@@ -2636,6 +2801,9 @@ def engage_words(e, reapproach_time):
     """Why the box controller took over (the controller's engagedBy): its cost against Enter, its distance against
     the engage radius."""
     what = 'the box' if e['kind'] == 'pick' else 'the put-down marker'
+    if e.get('by_network'):
+        return (f"by the Projector: it answered the query with a frame of the Box Matching Database, cost {e['cost']:.2f}, "
+                f"{e['dist']:.2f} m from {what} (a query has the goal within {e['reach']:g} m)")
     cost = f"cost {e['cost']:.2f} {'below' if e['by_cost'] else 'not below'} Enter {e['enter']:g}"
     dist = f"{e['dist']:.2f} m from {what}"
     if e['by_dist']:
@@ -2654,9 +2822,15 @@ def engage_view(e, reapproach_time):
     v = {'kind': e['kind'], 'mode': e['mode'], 'enter': e['enter'], 'radius': e['radius'], 'search': e['search'],
          'cost': round(float(e['cost']), 3) if math.isfinite(e['cost']) else None, 'dist': round(float(e['dist']), 3),
          'wait_s': None if e['reapproach'] is None else round(max(0.0, reapproach_time - e['reapproach']), 2)}
+    if e.get('network'):                    # networks with the goal in every frame: the Projector decides
+        v.update(network=True, reach=e['reach'], box_frame=bool(e['box_frame']))
     if 'by_cost' in e:
         v.update(id=e['id'], by=engage_by(e), text=engage_words(e, reapproach_time))
     return v
+
+
+def only_words(v):
+    return f" ({v['only']['variant']} with {v['only']['backend']} only)" if v.get('only') else ''
 
 
 def page_choice(name, pv):
@@ -2727,11 +2901,35 @@ def main():
                     help="what plays the variant (the page's ?backend=). mm: Motion Matching, the exact search. "
                          'lmm-one: Learned Motion Matching, one Projector, Stepper and Decompressor for both '
                          'controllers. lmm: a Projector, a Stepper and a Decompressor for each controller')
-    ap.add_argument('--networks', default=DEFAULT_NETWORKS, choices=list(LMM_NETWORKS),
+    ap.add_argument('--networks', default=None, choices=list(LMM_NETWORKS),
                     help="the release of the page's networks that --backend lmm and lmm-one play (the page's "
-                         '?networks=), trained on the same databases with the same features. '
-                         + ' '.join(f"{k}: {v['note']}." for k, v in LMM_NETWORKS.items())
+                         '?networks=). Without the flag: the release the page opens the variant and the backend with, '
+                         + ', '.join(f'{default_networks(v, b)} for {v} with {b}' for v in VARIANTS for b in BACKENDS if b != 'mm')
+                         + '. ' + ' '.join(f"{k}{only_words(v)}: {v['note']}." for k, v in LMM_NETWORKS.items())
                          + ' Not used with --backend mm')
+    ap.add_argument('--scan-from', default='map', choices=('map', 'free'),
+                    help='networks that read a range scan (--networks v5.2-2, v5.2-1a-2, v5.2-1b-2): where the scan '
+                         "comes from. map: the map server's op rangescan, 120 rays 0.15 to 1.5 m at the robot's SLAM "
+                         'pose on the map the controller reads (its padding included), asked once a re-plan. free: no '
+                         'ray ends on anything, what the page reads with no pillars. Live')
+    ap.add_argument('--scan-skip-box', default='on', choices=('on', 'off'),
+                    help="the map server erases the task's box (the box X or a click took) where it stands from the "
+                         'map before it casts the rays, so the robot can walk up to it: the controller steers around '
+                         'that box by its own rules, and on the page no box is in the scan. Live')
+    ap.add_argument('--scan-skip-held', default='on', choices=('on', 'off'),
+                    help="the same for the box in the hands, in the robot's frame where the reference holds it: the "
+                         'LiDAR sees the carried box, and a scan with it reads an obstacle right ahead. Live')
+    ap.add_argument('--scan-skip-place', default='on', choices=('on', 'off'),
+                    help="the same for the box's footprint at the put-down marker, for what stands there (a box to "
+                         'put this one on). What reaches past the footprint stays in the scan. Live')
+    ap.add_argument('--scan-skip-trail', type=float, default=10.0, metavar='S',
+                    help="the same for every place the task's box was in the last S s (0 to 60, 0: off), in the hands "
+                         'or standing. The map keeps what it saw of a box that was lifted and carried for its memory '
+                         "(the local map's 10 s), under the box and so where the robot walks next: with those cells in "
+                         'the scan every ray ends at the robot. Live')
+    ap.add_argument('--scan-skip-margin', type=float, default=0.1, metavar='M',
+                    help="how far past the box's footprint the map server erases (0 to 0.5 m): the map's cells of a "
+                         'box reach past it by the error of the report and of the pose. Live')
     ap.add_argument('--net-sums', default='fast', choices=('fast', 'page'),
                     help='how the networks of --backend lmm and lmm-one are evaluated. fast: one float32 matrix product '
                          "a layer. page: every sum rounded to float32 after each term, the page's values bit for bit, "
@@ -3012,6 +3210,13 @@ def main():
         ap.error('--palm-up-floor: 0 to 0.1 m')
     if args.palm_up_zero_at is not None and not 0.1 <= args.palm_up_zero_at <= 0.6:
         ap.error('--palm-up-zero-at: 0.1 to 0.6 m')
+    if not 0 <= args.scan_skip_margin <= 0.5:
+        ap.error('--scan-skip-margin: 0 to 0.5 m')
+    if not 0 <= args.scan_skip_trail <= 60:
+        ap.error('--scan-skip-trail: 0 to 60 s')
+    if args.backend != 'mm' and args.networks is not None and args.networks not in networks_of(args.variant, args.backend):
+        ap.error(f'--networks {args.networks}: not a release of --variant {args.variant} with --backend {args.backend}, '
+                 f"which has {', '.join(networks_of(args.variant, args.backend))}")
     OP_DEFAULTS.update({n: ap.get_default(n) for n in LMM_FIXED})
     flags = OP.Flags(ap, args, LIVE_FLAGS, RESTART_FLAGS)
     if args.headless is not None:

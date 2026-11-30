@@ -1,4 +1,4 @@
-"""Port of lmm-g1-box's LMMBackend, loadLMM and netsBytes (web/js/mm/controller.js, v5.0): Learned Motion Matching.
+"""Port of lmm-g1-box's LMMBackend, loadLMM and netsBytes (web/js/mm/controller.js, v5.2temp): Learned Motion Matching.
 
 Per controller ('loco', 'box') a Projector in place of the search, a Stepper in place of the next frame and a
 Decompressor in place of the Animation Database (lmm.h of orangeduck/Motion-Matching). There is no frame index. What
@@ -14,8 +14,22 @@ it and the palm shift as inputs, the conditioning (cond of nets.json), and gives
 lift: how much higher the pelvis is than in the data. scene is what Sim.sync_pick_motion knows of them.
 
 The two controllers have a set of networks each, or one set for both (load_lmm). An input of a network has the
-features of the controller in its block (at, of total), then the latent variables, then as much of the conditioning
-as the network takes (ncond of nets.json): for one set for both, which controller plays.
+features of the controller at their places among the total features of the set, then the latent variables, then as
+much of the conditioning as the network takes (ncond of nets.json): for one set for both, which controller plays.
+The places are a block (at) or a list (index of nets.json). A feature of the controller stands there as
+value * gain + shift, which is the value itself but in a set with one normalization of the features that both
+controllers have.
+
+A set with the goal in every frame (goal of nets.json): every frame has all features of the set, the trajectory and
+the carry flag of Locomotion and the goal, the 8 values that only the Box controller has in the other sets. Both
+controllers read and write the same places, no network takes which controller plays, and one Projector answers every
+query with the nearest frame of both Matching Databases. Which of the two the frame is from is an extra output of the
+Decompressor (kind), and that is the controller that plays (active). So a query with a goal asks for no controller:
+the answer says whether the Box controller takes over.
+
+A set whose Projector reads a range scan (scan of nets.json): the scan of mm_g1.scan, 120 rays around the root, goes
+through an encoder (ScanEncoder of nnet.py), and its code is the last part of the input of the Projector. set_scan
+gives the scan before a search. The Stepper and the Decompressor do not read it.
 
 Values are float32 where the page has a Float32Array, and every sum is in float64 in the page's order."""
 import copy
@@ -26,7 +40,7 @@ import numpy as np
 
 from .database import NDOF, Pose, read_json
 from .mathq import add, qfrom_scaled_angle_axis, qfrom_xform_xy, qid, qmul, qmul_vec, qnorm, scale
-from .nnet import NNet
+from .nnet import NNet, ScanEncoder
 
 NETS = ('decompressor', 'stepper', 'projector')
 
@@ -57,10 +71,15 @@ class LMMBackend:
         self.ctrl = {}
         for name in ('loco', 'box'):
             c = nets[name]['cfg']
-            self.ctrl[name] = {'nfeatures': c['nfeatures'], 'offset': np.asarray(c['offset'], np.float32),
-                               'scale': np.asarray(c['scale'], np.float32), 'at': _or(c.get('at'), 0),
-                               'total': _or(c.get('total'), c['nfeatures']), 'cond': _or(c.get('cond'), []),
-                               'ncond': _or(c.get('ncond'), {})}
+            n = c['nfeatures']
+            index = c.get('index')
+            gain, shift = c.get('gain'), c.get('shift')
+            self.ctrl[name] = {
+                'nfeatures': n, 'offset': np.asarray(c['offset'], np.float32), 'scale': np.asarray(c['scale'], np.float32),
+                'index': np.asarray(index if index is not None else np.arange(n) + _or(c.get('at'), 0), np.int64),  # (n,)
+                'gain': np.asarray(gain if gain is not None else np.ones(n), np.float32).astype(np.float64),       # (n,)
+                'shift': np.asarray(shift if shift is not None else np.zeros(n), np.float32).astype(np.float64),   # (n,)
+                'total': _or(c.get('total'), n), 'cond': _or(c.get('cond'), []), 'ncond': _or(c.get('ncond'), {})}
         self.scene = {'supports': {'pick': 0, 'place': 0}, 'palms': {'pick': 0, 'place': 0}, 'bend': None}
         self.lift = 0.0
         box = nets['box']['cfg']
@@ -68,6 +87,14 @@ class LMMBackend:
         self.labels = box['labels']
         self.first = box['pose']['labels'][0]
         self.hold = box['hold']
+        # What the Decompressor does not see: the hold state, and in a set with the goal in every frame also the carry
+        # flag, which a frame of the Box Matching Database has as a copy of its hold state.
+        self.unseen = [*self.hold['dims'], *_or(self.hold.get('carry'), [])]
+        self.goal = box.get('goal')
+        self.scan = box.get('scan')
+        self.scanValues = np.zeros(self.scan['rays'], np.float32) if self.scan else None  # (rays,)
+        self.scanNear = False
+        self.scanCode = None
         self.afterFrames = 0
         self.active = 'loco'
         self.loco = None
@@ -94,7 +121,7 @@ class LMMBackend:
         return (np.asarray(x)[:n].astype(np.float64) * c['scale'] + c['offset']).astype(np.float32)
 
     def play_cost(self, name, qn, gain=None):
-        if name != self.active:
+        if self.active is None or (name != self.active and not self.goal):
             return None
         return math.sqrt(_sq_dist(qn, self.features, len(self.features)))
 
@@ -124,15 +151,36 @@ class LMMBackend:
         return out
 
     def pack(self, name, net, x, z=None):
-        """The input of a network: features x, latent variables z (or None) and its conditioning."""
+        """The input of a network: features x, latent variables z (or None) and its conditioning. The Projector of a
+        set with a range scan gets the code of the scan after them."""
         c, cond = self.ctrl[name], self.cond_of(name, x, net)
         nz = len(z) if z is not None else 0
-        inp = np.zeros(c['total'] + nz + len(cond), np.float32)  # (total + nz + ncond,)
-        inp[c['at']:c['at'] + len(x)] = x
+        code = self.scan_code() if net == 'projector' and self.scan else None
+        n = c['nfeatures']
+        inp = np.zeros(c['total'] + nz + len(cond) + (len(code) if code is not None else 0), np.float32)
+        inp[c['index']] = np.asarray(x)[:n].astype(np.float64) * c['gain'] + c['shift']
         if z is not None:
             inp[c['total']:c['total'] + nz] = z
-        inp[c['total'] + nz:] = cond
+        inp[c['total'] + nz:c['total'] + nz + len(cond)] = cond
+        if code is not None:
+            inp[c['total'] + nz + len(cond):] = code
         return inp
+
+    def set_scan(self, values):
+        """values: the range scan at the root now (range_scan of mm_g1.scan). scanNear: a ray ends on an obstacle."""
+        values = np.asarray(values, np.float32)
+        if self.scanCode is not None and np.array_equal(values, self.scanValues):
+            return
+        self.scanValues[:] = values
+        self.scanNear = bool((self.scanValues > 0).any())
+        self.scanCode = None
+
+    def scan_code(self):
+        """The code of the scan (the encoder's output), made once a scan."""
+        if self.scanCode is None:
+            e = self.nets['box']['scanEncoder']
+            self.scanCode = e.evaluate(self.scanValues) if self.exact else e.evaluate_fast(self.scanValues)
+        return self.scanCode
 
     def current_features(self):
         return self.features
@@ -154,23 +202,38 @@ class LMMBackend:
         vb = float(x[b]) * float(c['scale'][b]) + float(c['offset'][b])
         return 0 if va > vb else 1
 
-    def match(self, name, qn, transition_cost=0.0):
+    def match(self, name, qn, transition_cost=0.0, take=False):
         """projector_evaluate of lmm.h: the projection of the query is taken only when its cost is lower than that of
-        the playing features. qn: the normalized query."""
+        the playing features. qn: the normalized query. take: the projection is taken at any cost."""
         c = self.ctrl[name]
-        n, at, total = c['nfeatures'], c['at'], c['total']
+        n, total = c['nfeatures'], c['total']
         out = self.evaluate(name, 'projector', self.pack(name, 'projector', qn))
-        cost = _sq_dist(qn, out[at:at + n], n)
+        features = ((out[c['index']].astype(np.float64) - c['shift']) / c['gain']).astype(np.float32)  # (n,)
+        cost = _sq_dist(qn, features, n)
         cur = self.play_cost(name, qn)
-        if cur is not None and cost + transition_cost >= cur * cur:
+        # A Projector with a range scan answers with a frame that goes around what the scan sees, which is farther
+        # from the query than the frame that walks on. So while Locomotion plays and a ray ends on an obstacle, its
+        # answer is taken at every search, as the runtime of the source does.
+        around = bool(self.scan) and self.scanNear and self.active == 'loco'
+        if cur is not None and not around and not take and cost + transition_cost >= cur * cur:
             return self.stay(name, qn)
-        return {'name': name, 'features': out[at:at + n].copy(), 'latent': out[total:total + self.nlatent].copy(),
+        latent = out[total:total + self.nlatent].copy()
+        return {'name': self.kind_of(features, latent) if self.goal else name, 'features': features, 'latent': latent,
                 'cost': math.sqrt(cost), 'same': False}
 
     def stay(self, name, qn):
         """The playing features as a match, for a search that may jump to no frame."""
-        return {'name': name, 'features': self.features, 'latent': self.latent, 'cost': self.play_cost(name, qn),
-                'same': True}
+        return {'name': self.active if self.goal else name, 'features': self.features, 'latent': self.latent,
+                'cost': self.play_cost(name, qn), 'same': True}
+
+    def kind_of(self, features, latent):
+        """A set with the goal in every frame: the Matching Database that the frame of features and latent variables
+        is from, 'box' or 'loco', by the kind output of the Decompressor. It is read with the conditioning of
+        Locomotion."""
+        inp = self.pack('loco', 'decompressor', features, latent)
+        inp[self.unseen] = 0
+        o = self.evaluate('box', 'decompressor', inp)
+        return 'box' if float(o[self.nets['box']['cfg']['pose']['kind'][0]]) > 0.5 else 'loco'
 
     def commit(self, m):
         self.active = m['name']
@@ -197,18 +260,18 @@ class LMMBackend:
         h, c = self.hold, self.ctrl['box']
         sign = h['sign'][self.tag_index(x)]
         soft = min(1, max(0, 0.5 + sign * (clock * h['clock_frames'] + 0.5) / (2 * h['ramp'])))
-        d0, d1 = h['dims']
-        x[d0] = (1 - soft - float(c['offset'][d0])) / float(c['scale'][d0])
-        x[d1] = (soft - float(c['offset'][d1])) / float(c['scale'][d1])
+        for d0, d1 in ([h['dims'], h['carry']] if h.get('carry') else [h['dims']]):
+            x[d0] = (1 - soft - float(c['offset'][d0])) / float(c['scale'][d0])
+            x[d1] = (soft - float(c['offset'][d1])) / float(c['scale'][d1])
 
     def step(self, dt):
         self.advance(self.active, self.features, self.latent, dt)
 
     def advance(self, name, x, z, dt):
         c = self.ctrl[name]
-        at, total, n = c['at'], c['total'], len(x)
+        total, n = c['total'], len(x)
         out = self.evaluate(name, 'stepper', self.pack(name, 'stepper', x, z)).astype(np.float64)
-        x[:] = x.astype(np.float64) + dt * out[at:at + n]
+        x[:] = x.astype(np.float64) + dt * out[c['index'][:n]] / c['gain'][:n]
         z[:] = z.astype(np.float64) + dt * out[total:total + self.nlatent]
 
     def rise_to(self, m, hipz, dt, limit=240):
@@ -236,9 +299,8 @@ class LMMBackend:
     def decode(self, name, features, latent, root_pos, root_rot, dt):
         """The pose vector of the page's lmm/train_decompressor.py."""
         inp, pose = self.pack(name, 'decompressor', features, latent), self.nets['box']['cfg']['pose']
-        if name == 'box':
-            for i in self.hold['dims']:
-                inp[self.ctrl['box']['at'] + i] = 0
+        if name == 'box' or self.goal:
+            inp[self.ctrl['box']['index'][self.unseen]] = 0
         o = self.evaluate(name, 'decompressor', inp).astype(np.float64)  # (npose,)
         p = Pose()
         p.hipPos = o[0:3].tolist()
@@ -282,7 +344,11 @@ def load_lmm(box_dir, loco_dir=None):
     has one set for both (its nets.json has controllers), and the two entries share the three networks."""
     def read(folder):
         cfg = read_json(os.path.join(folder, 'nets.json'))
-        return dict({n: NNet(os.path.join(folder, cfg['files'][n])) for n in NETS}, cfg=cfg)
+        out = dict({n: NNet(os.path.join(folder, cfg['files'][n])) for n in NETS}, cfg=cfg)
+        if cfg.get('scan'):
+            sc = cfg['scan']
+            out['scanEncoder'] = ScanEncoder(os.path.join(folder, sc['file']), sc['layers'], sc['rays'])
+        return out
 
     first = read(box_dir)
     if first['cfg'].get('controllers'):

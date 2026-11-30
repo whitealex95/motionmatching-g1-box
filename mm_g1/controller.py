@@ -27,7 +27,7 @@ DEFAULTS = dict(
     clampMaxDistance=0.15, clampMaxAngle=0.5 * math.pi,
     boxEnter={'pick': 1.5, 'place': 1.5}, boxLeave={'pick': 2.0, 'place': 2.0}, forceEngageRadius=0.6,
     takeOverRadius=1.0, sideMargin={'pick': 0.25, 'place': 0.25},
-    boxDb='same', loco='nsm', engageRadius=3.0, boxQueryRadius=3.0,
+    boxDb='same', loco='nsm', engageRadius=3.0, goalLeave=0.3, boxQueryRadius=3.0,
     warpHalflife=0.2, warpMaxRatio=0.8, warpMaxDist=0.7, warpMaxAngle=1.2,
     pickPlaceSpeed=1.0, pickPlaceSlow='clip', warp='always', leaveMoved=None, reapproachTime=1.0,
     boxEntry='walk', entryLead=30, walkOn='step', bendOut='cancel', rise='search',
@@ -633,9 +633,18 @@ class Controller:
         return b.denormalize(b.active, b.current_features())[:NPOSE_FEATURES]
 
     def loco_query(self, holding):
-        qy = np.zeros(self.backend.ctrl['loco']['nfeatures'], dtype=np.float32)
+        """A set with the goal in every frame has one query for both controllers: these values and then the goal,
+        which box_query writes. Without a goal its 8 values are 0. While a frame of the Box Matching Database plays,
+        the trajectory is the one of that frame, since nothing steers a pick or a place."""
+        b = self.backend
+        qy = np.zeros(b.ctrl['loco']['nfeatures'], dtype=np.float32)
         qy[:NPOSE_FEATURES] = self.pose_features()
         P = self.pose
+        if getattr(b, 'goal', None) and b.active == 'box':
+            qy[NPOSE_FEATURES:NPOSE_FEATURES + 12] = b.denormalize('box', b.current_features())[NPOSE_FEATURES:NPOSE_FEATURES + 12]
+            qy[NPOSE_FEATURES + 12] = 0 if holding else 1
+            qy[NPOSE_FEATURES + 13] = 1 if holding else 0
+            return qy
         for h in range(3):
             tp = qinv_mul_vec(P.rootRot, sub(self.trajectory['pos'][h + 1], P.rootPos))
             td = qinv_mul_vec(P.rootRot, qmul_vec(self.trajectory['rot'][h + 1], [1.0, 0.0, 0.0]))
@@ -643,37 +652,50 @@ class Controller:
             qy[NPOSE_FEATURES + 6 + 2 * h], qy[NPOSE_FEATURES + 6 + 2 * h + 1] = td[0], td[1]
         qy[NPOSE_FEATURES + 12] = 0 if holding else 1
         qy[NPOSE_FEATURES + 13] = 1 if holding else 0
-        if len(qy) > NPOSE_FEATURES + 14:
+        if not getattr(b, 'goal', None) and len(qy) > NPOSE_FEATURES + 14:
             tv = qinv_mul_vec(P.rootRot, self.trajectory['vel'])
             qy[NPOSE_FEATURES + 14], qy[NPOSE_FEATURES + 15] = tv[0], tv[1]
         return qy
 
     def box_query(self, target_pos, target_dir, tag):
-        qy = np.zeros(self.backend.ctrl['box']['nfeatures'], dtype=np.float32)
-        qy[:NPOSE_FEATURES] = self.pose_features()
+        goal, o = getattr(self.backend, 'goal', None), self.goal_at()
+        if goal:
+            qy = self.loco_query(self.holding)
+        else:
+            qy = np.zeros(self.backend.ctrl['box']['nfeatures'], dtype=np.float32)
+            qy[:NPOSE_FEATURES] = self.pose_features()
         P, d = self.pose, self.data_target(target_pos, target_dir, tag)
         tp = qinv_mul_vec(P.rootRot, [d['pos'][0] - P.rootPos[0], d['pos'][1] - P.rootPos[1], 0.0])
         r = hypot(tp[0], tp[1])
         if r > self.p['boxQueryRadius']:
             tp = scale(tp, self.p['boxQueryRadius'] / r)
         td = qinv_mul_vec(P.rootRot, [d['dir'][0], d['dir'][1], 0.0])
-        qy[NPOSE_FEATURES], qy[NPOSE_FEATURES + 1] = tp[0], tp[1]
-        qy[NPOSE_FEATURES + 2], qy[NPOSE_FEATURES + 3] = td[0], td[1]
-        qy[NPOSE_FEATURES + 4] = 1 if tag == 'pick' else 0
-        qy[NPOSE_FEATURES + 5] = 1 if tag == 'place' else 0
-        qy[NPOSE_FEATURES + 6] = 0 if self.holding else 1
-        qy[NPOSE_FEATURES + 7] = 1 if self.holding else 0
+        qy[o], qy[o + 1] = tp[0], tp[1]
+        qy[o + 2], qy[o + 3] = td[0], td[1]
+        qy[o + 4] = 1 if tag == 'pick' else 0
+        qy[o + 5] = 1 if tag == 'place' else 0
+        qy[o + 6] = 0 if self.holding else 1
+        qy[o + 7] = 1 if self.holding else 0
         hold = self.anim_hold()
         if self.bent_for_event() and hold is not None:
-            qy[NPOSE_FEATURES + 6], qy[NPOSE_FEATURES + 7] = hold[0], hold[1]
+            qy[o + 6], qy[o + 7] = hold[0], hold[1]
+        # A frame of the Box Matching Database has its hold state as its carry flag.
+        if goal and self.backend.active == 'box':
+            qy[NPOSE_FEATURES + 12], qy[NPOSE_FEATURES + 13] = qy[o + 6], qy[o + 7]
         return qy
+
+    def goal_at(self):
+        """Where the Box features of a query or of the playing frame start: after the pose features, or after the
+        trajectory and the carry flag in a set with the goal in every frame."""
+        goal = getattr(self.backend, 'goal', None)
+        return goal['first'] if goal else NPOSE_FEATURES
 
     def anim_hold(self):
         b = self.backend
         if b.active == 'loco':
             return None
-        f = b.denormalize(b.active, b.current_features())
-        return [f[NPOSE_FEATURES + 6], f[NPOSE_FEATURES + 7]]
+        f, o = b.denormalize(b.active, b.current_features()), self.goal_at()
+        return [f[o + 6], f[o + 7]]
 
     def bent_for_event(self):
         ph = self.box_phase()
@@ -698,9 +720,9 @@ class Controller:
         if b.active == 'loco':
             return None
         f = b.denormalize(b.active, b.current_features())
-        P = self.pose
-        d = qmul_vec(P.rootRot, [float(f[NPOSE_FEATURES + 2]), float(f[NPOSE_FEATURES + 3]), 0.0])
-        at = add(P.rootPos, qmul_vec(P.rootRot, [float(f[NPOSE_FEATURES]), float(f[NPOSE_FEATURES + 1]), 0.0]))
+        P, o = self.pose, self.goal_at()
+        d = qmul_vec(P.rootRot, [float(f[o + 2]), float(f[o + 3]), 0.0])
+        at = add(P.rootPos, qmul_vec(P.rootRot, [float(f[o]), float(f[o + 1]), 0.0]))
         w = self.world_target(at, d, self.boxTag or 'pick')
         return {'pos': [w['pos'][0], w['pos'][1], at[2]], 'dir': [w['dir'][0], w['dir'][1], 0.0]}
 
@@ -1004,7 +1026,17 @@ class Controller:
                 self.commit = {'boxId': None, 'side': self.target['side'], 'pos': list(self.target['pos']),
                                'yaw': self.target['yaw'], 'dir': list(self.target['dir'])}
 
-        if self.mode == 'loco':
+        if self.mode == 'loco' and getattr(b, 'scan', None) and b.scanNear:
+            # A Projector with a range scan answers with frames that go around what the scan sees. The simulation
+            # object would pull the robot back to the straight line of the query, so here it follows the robot
+            # instead, as it does while the Box controller plays. The next query starts from where the frames took
+            # the robot.
+            self.sim['pos'] = list(self.pose.rootPos)
+            self.sim['vel'] = list(self.pose.rootVel)
+            self.sim['acc'] = [0.0, 0.0, 0.0]
+            self.sim['rot'] = list(self.pose.rootRot)
+            self.sim['ang'] = [0.0, 0.0, 0.0]
+        elif self.mode == 'loco':
             self.sim_position_update(self.sim, self.desiredVel, p['simVelocityHalflife'], dt, blocking)
             self.sim['rot'], self.sim['ang'] = simple_spring_damper_quat(self.sim['rot'], self.sim['ang'], self.desiredRot,
                                                                          p['simRotationHalflife'], dt, p['simMaxTurnRate'])
@@ -1103,6 +1135,7 @@ class Controller:
             'frozen': frozen, 'costAge': None if at is None else self.clock - at, 'play': self.play_cost(),
             'boxCost': self.boxCost if math.isfinite(self.boxCost) else None, 'sides': list(self.lastCosts),
             'side': self.target['side'] if self.target else None, 'searchedAt': dict(self.matchAt),
+            'goal': bool(getattr(self.backend, 'goal', None)),
             'enter': th['enter'], 'leave': th['leave'], 'margin': th['margin'], 'dist': self.goalDist,
             'engage': p['placeEngageRadius'] if self.activity == 'place' else p['forceEngageRadius'],
             'limit': p['takeOverRadius'], 'search': p['engageRadius'],
@@ -1149,7 +1182,11 @@ class Controller:
         # The Projector learned the frames a search starts a clip at (the masks below) and the weights of training.
         if b.kind == 'lmm':
             plays = is_box_query(kind) and b.active == name and self.bend_plays()
-            m = b.stay(name, qn) if plays else b.match(name, qn, self.p['transitionCost'])
+            m = b.stay(name, qn) if plays else b.match(name, qn, self.p['transitionCost'], self.stands_with_goal(kind))
+            # A set with the goal in every frame may answer the query of a pick or a place with a frame of
+            # Locomotion. A robot that is bent plays its clip on.
+            if b.goal and is_box_query(kind) and b.active == 'box' and m['name'] != 'box' and not self.is_upright():
+                m = b.stay(name, qn)
             return dict(m, kind=kind, qn=qn, gain=gain)
         sb_pre = (is_box_query(kind) and self.cfg.get('scenebot_entry_frames') and b.active == name
                   and b.scenebot_pre(name)[b.frame] == 1)
@@ -1164,8 +1201,19 @@ class Controller:
         m.update(kind=kind, qn=qn, gain=gain)
         return m
 
+    def stands_with_goal(self, kind):
+        """A set with a goal by hindsight: a frame of Locomotion that stands with a goal is no frame that a search may
+        answer with (answer_speed of the set). So while Locomotion plays slower than that with a goal in the query,
+        the features that play are no frame to stay with, and the answer of the Projector is taken at every search."""
+        b = self.backend
+        h = b.goal and b.goal.get('hindsight')
+        if not h or not h.get('answer_speed') or not is_box_query(kind) or b.active != 'loco':
+            return False
+        return hypot(self.pose.rootVel[0], self.pose.rootVel[1]) < h['answer_speed']
+
     def search(self, inp, sides, activity, goal, obstacles):
         b, p, P = self.backend, self.p, self.pose
+        net_goal = getattr(b, 'goal', None)
         th = self.thresholds(activity or self.boxTag or 'pick')
         enter, leave, margin = th['enter'], th['leave'], th['margin']
         self.lastCosts = []
@@ -1183,7 +1231,11 @@ class Controller:
                 box_match = self.match(self.boxTag, self.box_query(c['pos'], c['dir'], self.boxTag))
         elif activity and sides:
             near = hypot(goal['pos'][0] - P.rootPos[0], goal['pos'][1] - P.rootPos[1])
-            if self.mode == 'box' or near < p['engageRadius']:
+            # A set with the goal in every frame: a query has the goal within the distance that its frames have one
+            # at (radius of nets.json), and a little farther once the Box controller plays.
+            reach = (net_goal['radius'][activity] + (p['goalLeave'] if self.mode == 'box' else 0) if net_goal
+                     else p['engageRadius'])
+            if (self.mode == 'box' and not (net_goal and self.is_upright())) or near < reach:
                 locked = self.mode == 'box' and self.target and (self.is_low() or self.commit)
                 others = [o for o in obstacles if (not pick_box or o['id'] != pick_box['id']) and o['id'] != goal.get('table')]
                 # A target on a table is taken from outside the table only.
@@ -1211,6 +1263,10 @@ class Controller:
             self.matchAt[box_match['kind']] = self.clock
 
         use_box = False
+        # A set with the goal in every frame: the Projector answered the query with a frame of the Box Matching
+        # Database.
+        box_frame = bool(box_match) and box_match['name'] == 'box'
+        walk_to_goal = None
         engage = p['placeEngageRadius'] if activity == 'place' else p['forceEngageRadius']
         self.engageCheck = None
         if activity and sides:
@@ -1218,6 +1274,8 @@ class Controller:
                                 'dist': hypot(goal['pos'][0] - P.rootPos[0], goal['pos'][1] - P.rootPos[1]),
                                 'radius': engage, 'limit': p['takeOverRadius'], 'search': p['engageRadius'],
                                 'reapproach': self.reapproach}
+            if net_goal:
+                self.engageCheck.update(network=True, reach=net_goal['radius'][activity], box_frame=box_frame)
         if self.leaveBox or self.missed:
             self.why = ({'by': 'leave-missed'} if not self.leaveBox else
                         {'by': 'leave-moved', 'moved': hypot(goal['pos'][0] - self.engaged['pos'][0], goal['pos'][1] - self.engaged['pos'][1]),
@@ -1227,7 +1285,7 @@ class Controller:
             self.walkIn = True
         elif self.mode == 'box':
             if phase in ('pick-post', 'place-post'):
-                use_box = bool(box_match)
+                use_box = box_frame if net_goal else bool(box_match)
                 if not use_box:
                     self.why = {'by': 'upright', 'hip': self.hip_height(), 'tilt': self.torso_tilt()}
                 if not use_box and self.riseWalkIn:
@@ -1239,6 +1297,12 @@ class Controller:
                 use_box = not self.is_upright() and bool(box_match)
                 if not use_box:
                     self.why = {'by': 'leave-cleared' if not activity else 'leave-stick'}
+            elif net_goal:
+                dist = hypot(goal['pos'][0] - P.rootPos[0], goal['pos'][1] - P.rootPos[1])
+                use_box = box_frame
+                if not use_box:
+                    self.why = {'by': 'leave-network', 'cost': box_match['cost'] if box_match else None, 'dist': dist}
+                    walk_to_goal = box_match
             else:
                 dist = hypot(goal['pos'][0] - P.rootPos[0], goal['pos'][1] - P.rootPos[1])
                 use_box = bool(box_match) and not (self.is_upright() and self.boxCost > leave and dist > engage + 0.3)
@@ -1249,6 +1313,18 @@ class Controller:
                 if not use_box:
                     self.why = ({'by': 'leave-cost', 'cost': self.boxCost, 'leave': leave, 'dist': dist, 'radius': engage + 0.3}
                                 if box_match else {'by': 'leave-nomatch'})
+        elif box_match and not user and net_goal:
+            # After a bend that missed, Locomotion walks for reapproachTime before the Box controller may take over
+            # again. Without this the Projector answers with a bend from the place of the miss, again and again.
+            use_box = box_frame and self.reapproach is None
+            if use_box:
+                self.boxTag = activity
+                self.why = {'by': 'network', 'cost': self.boxCost,
+                            'dist': hypot(goal['pos'][0] - P.rootPos[0], goal['pos'][1] - P.rootPos[1]),
+                            'side': self.target['side'] if self.target else None}
+                self.engagedBy = dict(self.engageCheck, by_cost=False, by_dist=False, by_network=True, id=next(ENGAGE_IDS))
+            elif not box_frame:
+                walk_to_goal = box_match
         elif box_match and not user:
             dist = hypot(goal['pos'][0] - P.rootPos[0], goal['pos'][1] - P.rootPos[1])
             within = p['takeOverRadius'] is None or dist < p['takeOverRadius']
@@ -1274,7 +1350,9 @@ class Controller:
             if not activity:
                 self.target = None
             kind = 'arrive' if self.arriving else 'loco'
-            m = self.match(kind, self.loco_query(inp['holding']))
+            # The frame of Locomotion that answered the query with the goal, or else the answer to a query with no
+            # goal.
+            m = walk_to_goal if walk_to_goal is not None else self.match(kind, self.loco_query(inp['holding']))
             self.lastMatch[kind] = m
             self.matchAt[kind] = self.clock
         if m['same']:

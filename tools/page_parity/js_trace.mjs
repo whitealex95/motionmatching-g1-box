@@ -4,10 +4,12 @@
 //
 // --variant NAME: the data variant by its folder in this repo's data/ (sbplace-ahead5-palmup6, the default, or
 // sbplace). --backend mm|lmm-one|lmm: the exact search, or the page's networks of Learned Motion Matching, one set for
-// both controllers or a set for each. --networks v5.0.1|v5.0: the release of those networks (the page's LMM_NETWORKS,
-// from its tag v5.0.1 on), the page's default without it. --baked: the exact search plays the variant's pick and place solved ahead
-// (pick_heights) with its palms by the height, with no IK model, as the page does before a height that is not solved
-// ahead comes up. --no-tables: the scene without its table. Give check_parity.py the same options.
+// both controllers or a set for each. --networks R: the release of those networks (the page's LMM_NETWORKS, from its
+// tag v5.0.1 on), without it the one the page opens the variant and the backend with. --baked: the exact search plays
+// the variant's pick and place solved ahead (pick_heights) with its palms by the height, with no IK model, as the page
+// does before a height that is not solved ahead comes up. --no-tables: the scene without its table. --pillars: the
+// page's six pillars, which a Projector with a range scan sees (from its tag v5.2temp on). Give check_parity.py the
+// same options.
 //
 // --states also writes the whole state of the sequence before each frame (one JSON line per frame), for the
 // teacher-forced comparison of check_parity.py --forced.
@@ -18,6 +20,7 @@
 // Run: node tools/page_parity/js_trace.mjs <lmm-g1-box checkout> <out.jsonl> [--frames N] [--states states.jsonl]
 //                                           [--foot-land M] [--w-pick W] [--w-place W]
 //                                           [--variant NAME] [--backend B] [--networks R] [--baked] [--no-tables]
+//                                           [--pillars]
 //
 // --w-pick W, --w-place W: the weights of the Pick up and the Put down query, comma separated. With 9 values the box
 // position and the box direction have a weight for x and one for y (give check_parity.py the same).
@@ -38,8 +41,8 @@ const { serveWebFetch, webImport } = await import(pathToFileURL(path.join(path.r
 serveWebFetch();
 const { Controller, MMBackend, LMMBackend, loadLMM, loadMMData, loadLoco } = await webImport('js/mm/controller.js');
 const { FootLock } = await webImport('js/mm/ik.js');
-const { Sim, BOX } = await webImport('js/mm/sim.js');
-const { VARIANTS, DEFAULT_VARIANT, LMM_NETWORKS, DEFAULT_NETWORKS } = await webImport('js/mm/variants.js');
+const { Sim, BOX, PILLARS } = await webImport('js/mm/sim.js');
+const { VARIANTS, DEFAULT_VARIANT, LMM_NETWORKS, DEFAULT_NETWORKS, networksOf } = await webImport('js/mm/variants.js');
 const { PickMotion } = await webImport('js/mm/pickmotion.js');
 const { q } = await webImport('js/mm/math.js');
 
@@ -51,8 +54,10 @@ if (!variant) throw new Error(`--variant: one of ${Object.keys(VARIANTS).map(fol
 const V = VARIANTS[variant], DATA = V.data;
 const backendName = opt('--backend') ?? 'mm';
 if (backendName !== 'mm' && !V.nets?.[backendName]) throw new Error('--backend: mm, lmm-one or lmm');
-const networks = opt('--networks') ?? DEFAULT_NETWORKS;
-if (backendName !== 'mm' && !Object.hasOwn(LMM_NETWORKS, networks)) throw new Error(`--networks: one of ${Object.keys(LMM_NETWORKS).join(', ')}`);
+// The releases that the variant has for the backend (networksOf, from v5.1 on), the first the one the page opens with.
+const releases = backendName === 'mm' ? [] : networksOf ? networksOf(variant, backendName) : [DEFAULT_NETWORKS, ...Object.keys(LMM_NETWORKS).filter((k) => k !== DEFAULT_NETWORKS)];
+const networks = opt('--networks') ?? releases[0];
+if (backendName !== 'mm' && !releases.includes(networks)) throw new Error(`--networks: one of ${releases.join(', ')}`);
 const cfg = await (await fetch(`${DATA}/config.json`)).json();
 BOX.size = [cfg.data_box_size[1], cfg.data_box_size[1], cfg.data_box_size[2]];
 const robot = await (await fetch('data/robot.json')).json();
@@ -76,6 +81,10 @@ if (backendName !== 'mm') {
   controller.setBackend(new LMMBackend(cfg, backendName === 'lmm-one' ? await loadLMM(dir) : await loadLMM(dir, `${cfg.emm_loco.dir}/nets${end}`)), true);
 }
 sim.tables = !process.argv.includes('--no-tables');
+if (process.argv.includes('--pillars')) {
+  if (!PILLARS) throw new Error('--pillars: this page has no pillars (before v5.2temp)');
+  sim.world.setPillars(PILLARS);
+}
 sim.startScripted();
 
 // The controller's state that the next frame depends on, and what the page shows of it (navSide to fsm).

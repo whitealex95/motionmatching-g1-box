@@ -10,24 +10,59 @@ from .ik import FootLock
 from .lmm import LMMBackend, load_lmm
 from .mathq import hypot, lerp, qfrom_yaw, qmul_vec, qslerp_shortest_approx, qyaw, wrap_angle
 from .pickmotion import palm_rule, palm_up_at
+from .scan import range_scan
 
 # Learned Motion Matching (the page's LMM_BACKENDS): the folder of a variant's networks. lmm-one: one Projector, one
 # Stepper and one Decompressor for both controllers. lmm: a set for the Box controller and a set for Locomotion, the
 # one of the EMM takes.
 LMM_BACKENDS = {'lmm-one': 'nets_one', 'lmm': 'nets'}
 BACKENDS = ('mm', *LMM_BACKENDS)
-# The releases of the page's networks (its LMM_NETWORKS, ?networks=), the first the one the page opens with. end: what
-# the folders of a release have after their name. label, note: the page's words for it. Both were trained on the same
-# databases with the same features and play under the same rules.
+# The releases of the page's networks (its LMM_NETWORKS, ?networks=), in the page's order: the one the page opens
+# with first, then the newest first. end: what the folders of a release have after their name. label, note: the page's
+# words for it. only: the one data variant and backend that have it, where every other release is for all of them.
+# goal, scan: what a set says of itself in its nets.json, here for the lists (the networks are the source).
+ONE = {'variant': DEFAULT_VARIANT, 'backend': 'lmm-one'}
 LMM_NETWORKS = {
-    'v5.0.1': {'end': '', 'label': 'Decompressor of 2 hidden layers, Stepper windows of 40 frames',
+    'v5.1': {'end': '_v5.1', 'only': ONE, 'label': 'merged features',
+             'note': 'the networks of v5.0.1 trained again with the 15 features that both controllers have standing '
+                     'once in an input, each controller with its own normalization'},
+    'v5.1-common': {'end': '_v5.1_common', 'only': ONE, 'label': 'common normalization',
+                    'note': 'as v5.1, with one normalization of the 15 features that both controllers have'},
+    'v5.2-1a': {'end': '_v5.2_1a', 'only': ONE, 'goal': True, 'label': 'goal in the query',
+                'note': 'the goal is in every frame and no network takes which controller plays: the Projector '
+                        'answers a query with a frame of Locomotion or of the Box Matching Database and so decides '
+                        'the take-over. The frames of Locomotion have no goal, and a query has the goal within 1.0 m '
+                        'of a pick and 0.45 m of a place'},
+    'v5.2-1b': {'end': '_v5.2_1b', 'only': ONE, 'goal': True, 'label': 'goal, also on Locomotion frames',
+                'note': 'as v5.2-1a, and the frames of Locomotion are in the training set a second time with a goal '
+                        'by hindsight, so a query has the goal within 3 m'},
+    'v5.2-2': {'end': '_v5.2_2', 'only': ONE, 'scan': True, 'label': 'range scan',
+               'note': 'v5.1 with a Projector that also reads a range scan of 120 rays, 0.15 to 1.5 m around the root'},
+    'v5.2-1a-2': {'end': '_v5.2_1a_2', 'only': ONE, 'goal': True, 'scan': True, 'label': 'goal and range scan',
+                  'note': 'v5.2-1a with a Projector that also reads the range scan'},
+    'v5.2-1b-2': {'end': '_v5.2_1b_2', 'only': ONE, 'goal': True, 'scan': True, 'label': 'goal and range scan',
+                  'note': 'v5.2-1b with a Projector that also reads the range scan'},
+    'v5.0.1': {'end': '', 'label': 'Decompressor of 2 hidden layers',
                'note': 'a Decompressor of 2 hidden layers and a Stepper trained on windows of 40 frames, and in the one '
                        'set for both controllers a Stepper of 724 hidden units whose loss counts a window of the Box '
                        'controller 4 times'},
-    'v5.0': {'end': '_v5.0', 'label': 'Decompressor of 1 hidden layer, Stepper windows of 20 frames',
+    'v5.0': {'end': '_v5.0', 'label': 'Decompressor of 1 hidden layer',
              'note': 'a Decompressor of 1 hidden layer and a Stepper of 512 hidden units trained on windows of 20 frames'},
 }
-DEFAULT_NETWORKS = next(iter(LMM_NETWORKS))
+
+
+def networks_of(variant, backend):
+    """The releases that a data variant has for a backend. The page opens with the first."""
+    return [k for k, v in LMM_NETWORKS.items()
+            if not v.get('only') or (v['only']['variant'] == variant and v['only']['backend'] == backend)]
+
+
+def default_networks(variant, backend):
+    return networks_of(variant, backend)[0]
+
+
+# The pillars of the page ([x, y, radius], m): round obstacles for a Projector with a range scan.
+PILLARS = [[1.0, -0.7, 0.15], [-0.7, 0.8, 0.15], [0.2, 1.6, 0.15], [-1.6, -0.5, 0.15], [2.3, -1.0, 0.15], [0.9, 1.4, 0.15]]
 
 INITIAL_TABLES = [{'label': 'T1', 'pos': [-4.6, -5.0], 'yaw': math.pi + 0.3, 'size': [0.6, 0.9, 0.4]}]
 INITIAL_BOXES = [{'label': 'A', 'pos': [2.0, 0.4], 'yaw': 0.3}, {'label': 'B', 'pos': [-1.8, 2.2], 'yaw': -0.6},
@@ -59,7 +94,13 @@ class World:
 
     def __init__(self, box_size=None):
         self.box_size = list(box_size) if box_size else [0.30, 0.38, 0.30]
+        self.pillars = []
         self.reset([])
+
+    def set_pillars(self, pillars):
+        """Pillars: round obstacles that only a Projector with a range scan sees. Nothing else steers around them or
+        is stopped by them, and they stay through a reset. pillars: [x, y, radius] each."""
+        self.pillars = [list(c[:3]) for c in pillars]
 
     def reset(self, boxes, tables=()):
         self.boxes = []
@@ -342,6 +383,9 @@ class Sim:
         self.palms = {'pick': 0, 'place': 0}
         # False: the scenes start without their tables, so a box of a table stands on the floor.
         self.tables = True
+        # The range scan that a Projector with a scan reads at (root [x, y, z], yaw): None, the page's, the pillars of
+        # the world. The box driver puts the map server's scan here.
+        self.scan_of = None
 
     @property
     def box_size(self):
@@ -352,16 +396,19 @@ class Sim:
         self.world.box_size = list(v)
 
     @classmethod
-    def build(cls, loco='emmboth', variant=DEFAULT_VARIANT, backend='mm', exact=True, networks=DEFAULT_NETWORKS, **opts):
+    def build(cls, loco='emmboth', variant=DEFAULT_VARIANT, backend='mm', exact=True, networks=None, **opts):
         """A data variant on the given Locomotion database, as the live page starts it. backend 'lmm' or 'lmm-one': the
         networks of Learned Motion Matching play in place of the exact search, on the Locomotion of the EMM takes they
-        were trained with (the page's useLMM). networks: the release of those networks (LMM_NETWORKS). The exact backend
-        stays, as mm, for what shows the databases. exact False: the networks as one matrix product a layer
-        (LMMBackend)."""
+        were trained with (the page's useLMM). networks: the release of those networks (LMM_NETWORKS), None the one
+        the page opens the variant and the backend with. The exact backend stays, as mm, for what shows the databases.
+        exact False: the networks as one matrix product a layer (LMMBackend)."""
         if backend not in BACKENDS:
             raise ValueError(f'backend {backend}: one of {", ".join(BACKENDS)}')
-        if networks not in LMM_NETWORKS:
-            raise ValueError(f'networks {networks}: one of {", ".join(LMM_NETWORKS)}')
+        if backend != 'mm':
+            has = networks_of(variant, backend)
+            networks = networks or has[0]
+            if networks not in has:
+                raise ValueError(f'networks {networks}: {variant} with {backend} has {", ".join(has)}')
         if backend != 'mm':
             loco = 'emmboth'
         mm = MMBackend(variant=variant, loco=loco)
@@ -573,6 +620,10 @@ class Sim:
                'tables': self.table_obstacles(), 'forceSearch': self.force_search}
         self.force_search = False
         c = self.controller
+        if getattr(c.backend, 'scan', None):
+            root, ahead = c.pose.rootPos, qmul_vec(c.pose.rootRot, [1.0, 0.0, 0.0])
+            yaw = math.atan2(ahead[1], ahead[0])
+            c.backend.set_scan(self.scan_of(root, yaw) if self.scan_of else range_scan(root, yaw, w.pillars))
         c.update(inp)
 
         if c.events['grasp'] and inp['pickBox']:

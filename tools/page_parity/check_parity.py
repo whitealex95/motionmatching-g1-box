@@ -12,7 +12,7 @@ A free run follows the page bit for bit only until V8's sin, exp or atan2 rounds
 itself, with a lateral offset of zero up to rounding. --forced loads the page's whole state before every frame,
 steps once and compares with the page's state after it, so every frame is checked from the same state.
 
---variant NAME, --backend mm|lmm-one|lmm, --networks v5.0.1|v5.0, --baked, --no-tables: as js_trace.mjs made the
+--variant NAME, --backend mm|lmm-one|lmm, --networks R, --baked, --no-tables, --pillars: as js_trace.mjs made the
 trace. The networks are evaluated as the page does it, each sum rounded to float32 after every term (mm_g1/nnet.py).
 --foot-land M: the foot lock's land height of a trace made with js_trace.mjs --foot-land M.
 --w-pick W, --w-place W: the weights of the Pick up and the Put down query of a trace made with js_trace.mjs's same
@@ -32,7 +32,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'
 from mm_g1.database import DEFAULT_VARIANT, VARIANTS, Pose  # noqa: E402
 from mm_g1.mathq import qyaw  # noqa: E402
 from mm_g1.pickmotion import PickMotion  # noqa: E402
-from mm_g1.sim import BACKENDS, DEFAULT_NETWORKS, LMM_NETWORKS, Sim  # noqa: E402
+from mm_g1.sim import BACKENDS, LMM_NETWORKS, PILLARS, Sim  # noqa: E402
 
 
 def frame_state(sim, k):
@@ -142,6 +142,8 @@ def build(a):
             raise SystemExit(f'{sim.mm.folder} has no pick and place solved ahead')
         sim.pick_motion = pm
     sim.tables = not a.no_tables
+    if a.pillars:
+        sim.world.set_pillars(PILLARS)
     setup(sim, a)
     sim.box_size = [sim.cfg['data_box_size'][1], sim.cfg['data_box_size'][1], sim.cfg['data_box_size'][2]]
     return sim
@@ -241,7 +243,9 @@ def main():
     ap.add_argument('--w-place', help='the Put down weights the trace was made with, comma separated')
     ap.add_argument('--variant', default=DEFAULT_VARIANT, choices=list(VARIANTS))
     ap.add_argument('--backend', default='mm', choices=BACKENDS)
-    ap.add_argument('--networks', default=DEFAULT_NETWORKS, choices=list(LMM_NETWORKS))
+    ap.add_argument('--networks', default=None, choices=list(LMM_NETWORKS),
+                    help='without it the release the page opens the variant and the backend with')
+    ap.add_argument('--pillars', action='store_true', help="the page's six pillars, for a Projector with a range scan")
     ap.add_argument('--baked', action='store_true', help="the variant's pick and place solved ahead, with its palms by the height")
     ap.add_argument('--no-tables', action='store_true')
     ap.add_argument('--forced-tol', type=float, default=1e-9, help='the tolerance of --forced')
@@ -253,7 +257,7 @@ def main():
     js = [json.loads(l) for l in open(a.trace)]
     t0 = time.time()
     sim = build(a)
-    print(f'{a.variant}, {a.backend}{"" if a.backend == "mm" else ", networks " + a.networks}: loaded in {time.time() - t0:.1f} s')
+    print(f'{a.variant}, {a.backend}{"" if a.backend == "mm" else ", networks " + sim.networks}: loaded in {time.time() - t0:.1f} s')
     sim.start_scripted()
     t0 = time.time()
     worst = {'root': 0.0, 'hip': 0.0, 'joints': 0.0, 'yaw': 0.0}

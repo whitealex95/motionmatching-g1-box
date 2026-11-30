@@ -5,7 +5,7 @@ copies of the files that lmm-g1-box's page loads for its two data variants,
 `holosoma-v3-box338x335x360-apv5-good2-sbplace-angle60-ahead5-palmup6` (here `sbplace-ahead5-palmup6`, the page's
 default since v4.5.1) and `holosoma-v3-box338x335x360-apv5-good2-sbplace-angle60` (here `sbplace`, its default up to
 v4.3), with the Locomotion Matching Database `emmboth`, the page's default. Nothing here is regenerated: the files
-are copied byte for byte from lmm-g1-box `568904a` (v5.0.1, 2026-11-28), so this repository runs without lmm-g1-box.
+are copied byte for byte from lmm-g1-box `b2562be` (v5.2temp, 2026-11-29), so this repository runs without lmm-g1-box.
 
 Since `121379f` (v4.2.1) no database changed. v4.3 added the networks of Learned Motion Matching for Locomotion
 (`emm_loco/nets/`). v4.5.1 added the second variant, which has the frames and the databases of `sbplace` and its own
@@ -16,7 +16,12 @@ Since `121379f` (v4.2.1) no database changed. v4.3 added the networks of Learned
 (a Decompressor of 2 hidden layers, Stepper windows of 40 frames, and in the one set a Stepper of 724 hidden units):
 as on the page, `nets/`, `nets_one/` and `emm_loco/nets/` hold the networks of v5.0.1, and those of v5.0 are in the
 folders with `_v5.0` after their name, the same files as before (`--networks` of the driver, `LMM_NETWORKS` in
-`mm_g1/sim.py`). The training record of every network (hardware, seed, optimizer, updates, measured times, the W&B
+`mm_g1/sim.py`). v5.1 and v5.2temp added seven more sets, all for the default variant with one set of networks for
+both controllers (`sbplace-ahead5-palmup6/nets_one_v5.1/` and the folders after it in the table), and changed no file
+that was there. A set with a range scan has the Decompressor and the Stepper of the set it is made from, file for
+file, a Projector of its own and the scan's encoder (`one_scan.bin`). The page's `evaluate.json`, `goal.json` and
+`scan_examples.json` of these folders (its own measurements and the examples of its Goal and range scan page) are not
+copied: nothing here reads them. The training record of every network (hardware, seed, optimizer, updates, measured times, the W&B
 run) is in the `nets.json` next to it, as lmm-g1-box wrote it.
 
 Since `51f3eae` (v4.0) two more things changed. v4.2 took `nlatent`, the latent size of the Learned Motion Matching networks that
@@ -42,6 +47,10 @@ Strafing and turning in place now play from the other takes. Before
 | `sbplace-ahead5-palmup6/pick_heights.json`, `.bin` | the same folder, `pick_heights.*` | its picks solved ahead: the 11 heights times the 9 palm shifts its palms by the height gives at them (0 to 6 cm every 0.75 cm), 198 clips, since a put down keeps the shift its box was picked up with |
 | `sbplace-ahead5-palmup6/nets/`, `nets_one/` | the same folder, `nets/`, `nets_one/` | its networks, as `sbplace`'s. Their Decompressor learned its picks solved ahead (11 heights, 9 palm shifts). The box 5 cm farther is not in them: the controller applies it |
 | `sbplace-ahead5-palmup6/nets_v5.0/`, `nets_one_v5.0/` | the same folder, `nets_v5.0/`, `nets_one_v5.0/` | its two sets of v5.0 |
+| `sbplace-ahead5-palmup6/nets_one_v5.1/` | the same folder, `nets_one_v5.1/` | `--networks v5.1`, which the page opens this variant with `lmm-one` with since v5.1: the 15 features that both controllers have stand once in an input (`index` of `nets.json`) |
+| `sbplace-ahead5-palmup6/nets_one_v5.1_common/` | the same folder, `nets_one_v5.1_common/` | `--networks v5.1-common`: as v5.1 with one normalization of those 15 features (`gain`, `shift` of `nets.json`) |
+| `sbplace-ahead5-palmup6/nets_one_v5.2_1a/`, `nets_one_v5.2_1b/` | the same folder, the same names | `--networks v5.2-1a`, `v5.2-1b`: the goal in every frame (`goal` of `nets.json`), a Decompressor with one more output that says which Matching Database a frame is from |
+| `sbplace-ahead5-palmup6/nets_one_v5.2_2/`, `nets_one_v5.2_1a_2/`, `nets_one_v5.2_1b_2/` | the same folder, the same names | `--networks v5.2-2`, `v5.2-1a-2`, `v5.2-1b-2`: v5.1, v5.2-1a and v5.2-1b with a Projector that also reads a range scan (`scan` of `nets.json`, the encoder in `one_scan.bin`) |
 | `emm_loco/nets/` | `emm_loco/holosoma-v3/nets/` | Learned Motion Matching, Locomotion (the EMM takes, empty-handed and carrying): `loco_projector.bin`, `loco_stepper.bin`, `loco_decompressor.bin`, `nets.json`. `--backend lmm` runs it beside a variant's `nets/` |
 | `emm_loco/nets_v5.0/` | `emm_loco/holosoma-v3/nets_v5.0/` | the Locomotion set of v5.0 (the page's set of v4.3), which `--backend lmm --networks v5.0` runs beside a variant's `nets_v5.0/` |
 | `physics/scene.xml`, `physics/sonic.json` | `physics/scene.xml`, `physics/sonic.json` | the simulated G1 of the page's physical mode (GR00T-WholeBodyControl's), which the pick motion's whole-body IK solves on |
@@ -99,6 +108,37 @@ fd9a3c1813cb13a929a8e1327d849b2d554444d1ae0ad516b494eded9924dcd9  sbplace-ahead5
 883d1f6e647534e94e5c34f2f1a9198715f37bf9a0e8426b1aab28d3070b020b  sbplace-ahead5-palmup6/nets_one_v5.0/one_projector.bin
 46ef436a4da899bc8c8bdb074f769487ee382b6cac06af6047fc3501323f9713  sbplace-ahead5-palmup6/nets_one_v5.0/one_stepper.bin
 c2682824bfec609f67a8af6f6f504deaa3eef15e98cc87dbfd01ef3b5c6d1206  sbplace-ahead5-palmup6/nets_one_v5.0/one_decompressor.bin
+47962b96bdf989809f73c26181cf4d9b3beeb60b55c9bc2b11d6efc4c84d9e87  sbplace-ahead5-palmup6/nets_one_v5.1/nets.json
+00a01481878834c7c9207988c9bd658dfc8660d80973b8a23c6b73aa9df9eff1  sbplace-ahead5-palmup6/nets_one_v5.1/one_projector.bin
+4c9057a287e85705beb6a1cdf31b5abc186d0cf336dcd37fbe259d8db6667442  sbplace-ahead5-palmup6/nets_one_v5.1/one_stepper.bin
+c1bfbe846ad0617597a9af96558d97e59aaa29a18d1349c62019be69bebab3df  sbplace-ahead5-palmup6/nets_one_v5.1/one_decompressor.bin
+ca6113fa91d06d34d3d77cfe3e122d5973a931727d4aab0f54d4354d2ae59062  sbplace-ahead5-palmup6/nets_one_v5.1_common/nets.json
+7b82cc63b98c1b7e5e5afdff55fd011da9d6b0f39f4728543cfece180ccdf7eb  sbplace-ahead5-palmup6/nets_one_v5.1_common/one_projector.bin
+ab5f96f47593e9fcb9387afbaa530d631374b0542f93bcae77733ed88db0bb1b  sbplace-ahead5-palmup6/nets_one_v5.1_common/one_stepper.bin
+59b4e4347c041f43b7e8efb9fa5f0f9f638139ba69a9c2194c0c71ba6567aaa1  sbplace-ahead5-palmup6/nets_one_v5.1_common/one_decompressor.bin
+22e9efbdd745ed155bee13d2108bbce5bafc9a4547b806838ff3d07117a3b135  sbplace-ahead5-palmup6/nets_one_v5.2_1a/nets.json
+31ac58d7a0a2da85200568dc0f254de12aa64d37a46da10e13e51672a63c1e7d  sbplace-ahead5-palmup6/nets_one_v5.2_1a/one_projector.bin
+1a8bcd9c8136329a4641a8df5957b1a49e3bd1e1f5c7ddb610b825eacc3db01e  sbplace-ahead5-palmup6/nets_one_v5.2_1a/one_stepper.bin
+e866f199e85a1281a3e675dba95ef291889ff2957b8bf491f657f9231f8a3091  sbplace-ahead5-palmup6/nets_one_v5.2_1a/one_decompressor.bin
+97ebf2df323572a4d5a30c5e2527d78986c53b0d22e544eab8d0e280b3d07600  sbplace-ahead5-palmup6/nets_one_v5.2_1b/nets.json
+0c16d4669e6a48722bec198da9ecfcad2d48385d4e254038c1d3b3d88ba1a85c  sbplace-ahead5-palmup6/nets_one_v5.2_1b/one_projector.bin
+acda66ee2a278346f7bbd5c5af43f72ffb822b70a3a59a73a5505a62a46627de  sbplace-ahead5-palmup6/nets_one_v5.2_1b/one_stepper.bin
+321d7fdc75b4fea1e8c667c3d8b6871cadeb4527f0f59c4b2439309974db21b4  sbplace-ahead5-palmup6/nets_one_v5.2_1b/one_decompressor.bin
+1428f45b2669d3656a81b1a1d0ef5eebe04bc56720cd0e6392405c21fcc7e331  sbplace-ahead5-palmup6/nets_one_v5.2_2/nets.json
+97e0f06d9a5ebd403003db85ebdff9297f419fb09a630abc9a7bfd1fdf7c5b3c  sbplace-ahead5-palmup6/nets_one_v5.2_2/one_projector.bin
+4c9057a287e85705beb6a1cdf31b5abc186d0cf336dcd37fbe259d8db6667442  sbplace-ahead5-palmup6/nets_one_v5.2_2/one_stepper.bin
+c1bfbe846ad0617597a9af96558d97e59aaa29a18d1349c62019be69bebab3df  sbplace-ahead5-palmup6/nets_one_v5.2_2/one_decompressor.bin
+8e3a124289fa2b401d639c5255a1ce4d0582f90bc390fa8680a8e3a230178b9f  sbplace-ahead5-palmup6/nets_one_v5.2_2/one_scan.bin
+1979bbc98ef32e093034fbd43127620c7d93c8db8d7ae15cc1a68345d5372515  sbplace-ahead5-palmup6/nets_one_v5.2_1a_2/nets.json
+b2f9ca99be82e8e0070e1dc7e08c36b13c5b052fe43689fdcca5c72d4f6ba0fc  sbplace-ahead5-palmup6/nets_one_v5.2_1a_2/one_projector.bin
+1a8bcd9c8136329a4641a8df5957b1a49e3bd1e1f5c7ddb610b825eacc3db01e  sbplace-ahead5-palmup6/nets_one_v5.2_1a_2/one_stepper.bin
+e866f199e85a1281a3e675dba95ef291889ff2957b8bf491f657f9231f8a3091  sbplace-ahead5-palmup6/nets_one_v5.2_1a_2/one_decompressor.bin
+91095649c3d6e5d89bcef17d34f7cb4d9dbe94f8ab676f919f1136a5ca857376  sbplace-ahead5-palmup6/nets_one_v5.2_1a_2/one_scan.bin
+bef18fd06706bf3c42fa194fd75d50772578c856fe924f5d89de3fa0602a8333  sbplace-ahead5-palmup6/nets_one_v5.2_1b_2/nets.json
+276b596b76e6b62afeaa3be2b4f524a6a2495a4d5a1aec2e559c3bfc15e58ec4  sbplace-ahead5-palmup6/nets_one_v5.2_1b_2/one_projector.bin
+acda66ee2a278346f7bbd5c5af43f72ffb822b70a3a59a73a5505a62a46627de  sbplace-ahead5-palmup6/nets_one_v5.2_1b_2/one_stepper.bin
+321d7fdc75b4fea1e8c667c3d8b6871cadeb4527f0f59c4b2439309974db21b4  sbplace-ahead5-palmup6/nets_one_v5.2_1b_2/one_decompressor.bin
+6c98170cc0f5fc272a223286126dad400b89def5bcfadde9729076f0e049b7a2  sbplace-ahead5-palmup6/nets_one_v5.2_1b_2/one_scan.bin
 c895820b6f6f9e34219d8ce966bf2ebe864edc1b2d9e17715b020da7da02e995  emm_loco/nets/nets.json
 6981be1a72b4df2afdadc6cdafc5b58fd2a308e248566b901ccd88ee17ee70ee  emm_loco/nets/loco_projector.bin
 b4bd74af2dc8995118905c55d9d60bb4aa7968cf14fafc505d70ebe684a809b9  emm_loco/nets/loco_stepper.bin
