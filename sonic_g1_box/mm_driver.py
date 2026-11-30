@@ -98,10 +98,11 @@ What differs from the page, because the robot is measured, not simulated:
     radius) took it, in the transition, in 'match' 'engaged' and on the terminal ('engage' is the last check)
 
 The page's Play panel settings are flags with the page's defaults (the data variant's config.json where the page takes
-them from it), set live from UI 3's Settings tab. One default is not the page's since 2026-11-26, from the robot
-session of 2026-11-20 with a box on the floor: --palm-force 10 (the page: 40, since 10 drops the box in its
-simulation). The session's other three values are the default variant's since 2026-11-27 (lmm-g1-box v4.5.1 took
-them): the box 5 cm farther, the shoulders open 0.6 rad, the palms 6 cm up on the floor:
+them from it), set live from UI 3's Settings tab. One default is not the page's: --palm-force 30 (the page: 40) since
+2026-11-30, after the robot experiment of 2026-11-29. From 2026-11-26 it was 10, from the robot session of 2026-11-20
+with a box on the floor (10 drops the box in the page's simulation). That session's other three values are the default
+variant's since 2026-11-27 (lmm-g1-box v4.5.1 took them): the box 5 cm farther, the shoulders open 0.6 rad, the palms
+6 cm up on the floor:
   anchoring        --yaw-gain, --hold
   grasp heuristic  --palm-force, --force-at, --palm-target, --shoulder-squeeze, --wrist-squeeze, --shoulder-open
   pick and place   --pick-speed, --pick-slow, --warp, --leave-moved, --box-entry, --walk-on, --bend-out, --rise,
@@ -2943,10 +2944,10 @@ def main():
                          'its tracker does not wait, and here 25 left the robot 0.3-0.7 s behind the driver')
     ap.add_argument('--box-size', type=size3, default=[0.335, 0.335, 0.36],
                     help="m, the box the controller avoids and puts down (the page's box of the variant)")
-    ap.add_argument('--palm-force', type=float, default=10.0,
-                    help='N on each palm (or wrist, --force-at) toward the box. 10 since 2026-11-26, from the robot '
-                         'session of 2026-11-20 (the page: 40). That session took a 12 in box from the top of a '
-                         '16 in box with 30')
+    ap.add_argument('--palm-force', type=float, default=30.0,
+                    help='N on each palm (or wrist, --force-at) toward the box. 30 since 2026-11-30, after the robot '
+                         'experiment of 2026-11-29 (the page: 40). 10 from 2026-11-26 until then, from the robot '
+                         'session of 2026-11-20, which took a 12 in box from the top of a 16 in box with 30')
     ap.add_argument('--shoulder-open', type=float, default=None,
                     help="rad of outward shoulder roll while the box controller reaches with empty hands (default: the "
                          "variant's: 0.6 in sbplace-ahead5-palmup6, from the robot session of 2026-11-20, 0.4 in "

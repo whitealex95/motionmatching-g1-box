@@ -216,7 +216,8 @@ The settings of the page's Play panel are flags of `mm_driver.py`, each with the
 the default from the data variant's `config.json`, the driver takes the same value. UI 3's *Settings* tab (the deploy
 repo, `README_BOX_SIM.md`, *UI 3*) sets them while the driver runs, and a restart from UI 3 keeps them.
 
-One default is not the page's: `--palm-force` 10 N (the page: 40), from the robot session of 2026-11-20 with a box on
+One default is not the page's: `--palm-force` 30 N (the page: 40) since 2026-11-30, the user's choice after the robot
+experiment of 2026-11-29. From 2026-11-26 until then it was 10 N, from the robot session of 2026-11-20 with a box on
 the floor. The other three values that session ended with are the default data variant's own since lmm-g1-box v4.5.1,
 so the driver takes them from its `config.json` as the page does: the box 5 cm farther than in the data
 (`--box-ahead`), the shoulders open 0.6 rad (`--shoulder-open`) and both palms 6 cm up their side faces for a box on
@@ -224,16 +225,16 @@ the floor (`--palm-up-floor`, with `--palm-up-zero-at` 0.4 m: the palms by the h
 0.4 rad and no palm shift. From 2026-11-26 to the port of v5.0 the driver set all four itself, the palms as the
 manual edit `--pick-palms 0,0.06,0,0.06`, at every height: that default is `0,0,0,0` again, and the variant's rule
 moves the palms 6 cm on the floor and not at all from 40 cm on. That agrees with the robot session, where a 12 in box
-on top of a 16 in box was taken with no palm shift and 30 N (`--palm-force 30`). The page keeps 40 N: the real robot
+on top of a 16 in box was taken with no palm shift and 30 N. The page keeps 40 N: the real robot
 had boxing gloves on its hands, the page's simulation has bare palms, and with 10 N the box drops there while the
-robot carries it (the page's README). In our sim it does too (the deploy repo's `README_BOX_SIM.md`, *Results*), so a
-sim session takes `--palm-force 40` on the command line. The deploy repo's `README_BOX_REAL.md`, *Defaults from the robot
+robot carries it (the page's README). In our sim it does too (the deploy repo's `README_BOX_SIM.md`, *Results*). The
+30 N was not run in the sim, so a sim session still takes `--palm-force 40` on the command line. The deploy repo's `README_BOX_REAL.md`, *Defaults from the robot
 session of 2026-11-20*, has what each value does.
 
 | page setting | flag | default |
 |---|---|---|
 | Anchoring | `--yaw-gain` (snap-xyyaw: 1, snap-xy: 0), `--hold` | 1, `low` |
-| Grasp heuristic (and its nine presets) | `--palm-force`, `--force-at` (the force on the palms or on the wrists), `--palm-target`, `--shoulder-squeeze`, `--wrist-squeeze`, `--shoulder-open` | 10 N (the page: 40), `palm`, `box`, 0, 0, the variant's: 0.6 rad, `sbplace` 0.4 |
+| Grasp heuristic (and its nine presets) | `--palm-force`, `--force-at` (the force on the palms or on the wrists), `--palm-target`, `--shoulder-squeeze`, `--wrist-squeeze`, `--shoulder-open` | 30 N (the page: 40), `palm`, `box`, 0, 0, the variant's: 0.6 rad, `sbplace` 0.4 |
 | Data variant, what plays it, the release of the networks (*The controllers*) | `--variant`, `--backend`, `--networks`, `--net-sums` | `sbplace-ahead5-palmup6`, `mm`, the page's for the variant and the form (`v5.1` or `v5.0.1`), `fast` |
 | The range scan of the networks that read one (*A range scan*, not the page's) | `--scan-from`, `--scan-skip-box`, `--scan-skip-held`, `--scan-skip-trail`, `--scan-skip-place`, `--scan-skip-margin` | `map`, `on`, `on`, 10 s, `on`, 0.1 m |
 | Pick and place speed, slowed down | `--pick-speed`, `--pick-slow` | 1, `clip` |
